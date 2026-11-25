@@ -14,6 +14,7 @@ module.exports = {
       env: {
         NODE_ENV: 'production',
         MCP_TRANSPORT: 'http',
+        // Set TOKENWALLET_PROVIDER and a per-client TOKENWALLET_HTTP_TOKEN in the service environment.
         PORT: '8788',
         TOKENWALLET_API_URL: 'https://api.token-wallet.app/v1',
       },

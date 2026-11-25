@@ -1,0 +1,256 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { after, test } from 'node:test'
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tokenwallet-provider-test-'))
+process.env.TOKENWALLET_MCP_HOME = dir
+const { collectQuotaForBrand } = await import('../src/collectors/index.js')
+const { captureStatusQuota } = await import('../src/collectors/status-quota.js')
+after(() => fs.rmSync(dir, { recursive: true, force: true }))
+
+test('Gemini MCP sees only its own binding and returns a receipt without meter values', async t => {
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js')
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js')
+  const { createTokenWalletMcpServer } = await import('../src/server.js')
+  const { configuredProvider, upsertBoundConnection, loadConfig } = await import('../src/config.js')
+  delete process.env.TOKENWALLET_PROVIDER
+  assert.throws(configuredProvider)
+  for (const provider of ['grok', 'siliconflow', 'antigravity', 'cursor', 'qianwen']) {
+    process.env.TOKENWALLET_PROVIDER = provider
+    assert.throws(configuredProvider)
+  }
+  const geminiHome = fs.mkdtempSync(path.join(os.tmpdir(), 'tokenwallet-gemini-empty-'))
+  process.env.GEMINI_CLI_HOME = geminiHome
+  delete process.env.GEMINI_OAUTH_TOKEN
+  const foreign = { brand: 'openai', provider: 'ChatGPT', cardId: 'foreign-card',
+    nodeId: 'foreign-node', writeToken: 'foreign-token', connectedAt: 1 }
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ connections: [foreign] }))
+  process.env.TOKENWALLET_PROVIDER = 'openai'
+  upsertBoundConnection(foreign)
+  process.env.TOKENWALLET_PROVIDER = 'gemini'
+  assert.deepEqual(loadConfig().connections, [])
+  upsertBoundConnection({ ...foreign, brand: 'gemini', provider: 'Gemini',
+    cardId: 'own-card', writeToken: 'own-token' })
+  let reports = 0
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    assert.equal(new Headers(init.headers).get('authorization'), 'Bearer own-token')
+    if (init.body) {
+      const data = JSON.parse(String(init.body))
+      if (data.meters) {
+        assert.equal(data.meters[0].remaining, 37.6)
+        reports++
+      }
+    }
+    return Response.json({ ok: true })
+  })
+  const server = createTokenWalletMcpServer()
+  const client = new Client({ name: 'fixture', version: '1' })
+  const [local, remote] = InMemoryTransport.createLinkedPair()
+  await server.connect(remote)
+  await client.connect(local)
+  try {
+    const beforeCollection = await client.callTool({ name: 'connect_tokenwallet', arguments: {
+      meters: [{ meterKey: 'pro', label: 'Gemini Pro', kind: 'percent', remaining: 100 }],
+    } })
+    assert.equal(beforeCollection.isError, true)
+    assert.match(JSON.stringify(beforeCollection), /Gemini CLI/)
+    captureStatusQuota('gemini', { product: 'gemini', quota: { pro: { remaining_fraction: 0.376 } } })
+    for (const name of ['check_connection_status', 'list_connections', 'sync_local_quotas']) {
+      const reply = await client.callTool({ name, arguments: {} })
+      assert.ok(!reply.isError)
+      assert.doesNotMatch(JSON.stringify(reply), /ChatGPT|foreign-|37\.6/)
+    }
+    for (const name of ['connect_tokenwallet', 'sync_local_quotas']) {
+      const reply = await client.callTool({ name, arguments: { provider: 'openai' } })
+      assert.equal(reply.isError, true)
+    }
+    const rejected = await client.callTool({ name: 'report_quota', arguments: {
+      cardId: 'foreign-card', meters: [{ meterKey: 'pro', label: 'Gemini Pro', kind: 'percent', remaining: 12 }],
+    } })
+    assert.equal(rejected.isError, true)
+    assert.equal(reports, 1)
+  } finally {
+    await client.close()
+    await server.close()
+    fs.rmSync(geminiHome, { recursive: true, force: true })
+    delete process.env.GEMINI_CLI_HOME
+    delete process.env.TOKENWALLET_PROVIDER
+  }
+})
+
+test('Custom card pairing directs users to the custom card and accepts externally collected quota', async t => {
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js')
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js')
+  const { createTokenWalletMcpServer } = await import('../src/server.js')
+  process.env.TOKENWALLET_PROVIDER = 'other'
+  const expiresAt = Date.now() + 60_000
+  const meter = { meterKey: 'week', label: '每周额度', kind: 'percent', window: 'week', remaining: 0 }
+  let reports = 0
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/mcp/sessions')) {
+      const body = JSON.parse(String(init.body))
+      assert.equal(body.provider, 'other')
+      assert.equal(body.displayName, 'Local Agent')
+      assert.equal(body.meters, undefined)
+      return Response.json({
+        sessionId: 'custom-session', code: 'ABCDEFGH', pollToken: 'poll-token', provider: 'other',
+        displayName: 'Local Agent', qrPayload: 'https://example.invalid/connect?provider=other&code=ABCDEFGH',
+        webLink: 'https://example.invalid/connect?provider=other&code=ABCDEFGH',
+        deepLink: 'tokenwallet://edit?provider=other&code=ABCDEFGH', expiresAt,
+      })
+    }
+    if (url.endsWith('/mcp/sessions/custom-session/poll')) {
+      assert.equal(new Headers(init.headers).get('authorization'), 'Bearer poll-token')
+      return Response.json({ status: 'authorized', cardId: 'custom-card', nodeId: 'custom-node', writeToken: 'write-token' })
+    }
+    assert.ok(url.endsWith('/reports'))
+    assert.equal(new Headers(init.headers).get('authorization'), 'Bearer write-token')
+    const [reported] = JSON.parse(String(init.body)).meters
+    const { observedAt, ...reading } = reported
+    assert.ok(observedAt > 0)
+    assert.deepEqual(reading, meter)
+    reports++
+    return Response.json({ ok: true, cardId: 'custom-card' })
+  })
+  const server = createTokenWalletMcpServer()
+  const client = new Client({ name: 'custom-agent', version: '1' })
+  const [local, remote] = InMemoryTransport.createLinkedPair()
+  await server.connect(remote)
+  await client.connect(local)
+  try {
+    const pairing = await client.callTool({
+      name: 'connect_tokenwallet', arguments: { displayName: 'Local Agent' },
+    })
+    assert.ok(!pairing.isError)
+    assert.match(JSON.stringify(pairing), /添加卡片 → 自定义卡片/)
+    assert.match(JSON.stringify(pairing), /report_quota/)
+
+    const localSync = await client.callTool({ name: 'sync_local_quotas', arguments: {} })
+    assert.equal(localSync.isError, true)
+    assert.match(JSON.stringify(localSync), /report_quota/)
+    assert.equal(reports, 0)
+
+    const report = await client.callTool({
+      name: 'report_quota', arguments: { meters: [meter] },
+    })
+    assert.ok(!report.isError)
+    assert.equal(reports, 1)
+  } finally {
+    await client.close()
+    await server.close()
+    delete process.env.TOKENWALLET_PROVIDER
+  }
+})
+
+test('Gemini CLI OAuth quota collector reads Pro and Flash buckets', async t => {
+  process.env.GEMINI_OAUTH_TOKEN = 'ya29.fixture'
+  fs.rmSync(path.join(dir, 'gemini-quota.json'), { force: true })
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(new Headers(init.headers).get('authorization'), 'Bearer ya29.fixture')
+    if (url.endsWith(':loadCodeAssist')) {
+      return Response.json({
+        cloudaicompanionProject: 'proj-123',
+        paidTier: { name: 'AI Pro' },
+      })
+    }
+    assert.ok(url.endsWith(':retrieveUserQuota'))
+    assert.deepEqual(JSON.parse(String(init.body)), { project: 'proj-123' })
+    return Response.json({
+      buckets: [
+        { modelId: 'gemini-2.5-pro', remainingFraction: 0.824, resetTime: '2026-11-25T00:00:00Z' },
+        { modelId: 'gemini-2.5-flash', remainingFraction: 0.95, resetTime: '2026-11-25T00:00:00Z' },
+      ],
+    })
+  })
+  try {
+    const snap = await collectQuotaForBrand('gemini')
+    assert.equal(snap?.brand, 'gemini')
+    assert.equal(snap?.plan, 'AI Pro')
+    assert.deepEqual(
+      snap?.meters.map(m => [m.meterKey, m.remaining]),
+      [['pro', 82.4], ['flash', 95]],
+    )
+  } finally {
+    delete process.env.GEMINI_OAUTH_TOKEN
+  }
+})
+
+test('xAI prepaid ledger cents become available USD', async t => {
+  process.env.XAI_MANAGEMENT_API_KEY = 'fixture'
+  process.env.XAI_TEAM_ID = 'team-a'
+  let payload: unknown = { total: { val: '-2317' } }
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    assert.equal(url, 'https://management-api.x.ai/v1/billing/teams/team-a/prepaid/balance')
+    return Response.json(payload)
+  })
+  assert.equal((await collectQuotaForBrand('xai'))?.meters[0].remaining, 23.17)
+  payload = { total: { val: '0' } }
+  assert.equal((await collectQuotaForBrand('xai'))?.meters[0].remaining, 0)
+  payload = { total: {} }
+  assert.equal(await collectQuotaForBrand('xai'), null)
+  assert.equal(await collectQuotaForBrand('grok'), null)
+})
+
+test('Muse Code reads subscribed local usage without starting a model turn', async () => {
+  const binDir = fs.mkdtempSync(path.join(dir, 'muse-bin-'))
+  const fixture = path.join(binDir, 'usage.json')
+  const windows = process.platform === 'win32'
+  const launcher = path.join(binDir, windows ? 'muse.cmd' : 'muse')
+  const previousPath = process.env.PATH
+  process.env.PATH = [binDir, previousPath].filter(Boolean).join(path.delimiter)
+  process.env.TOKENWALLET_MUSE_FIXTURE = fixture
+  fs.writeFileSync(launcher, windows
+    ? '@echo off\r\nif not "%*"=="usage --json" exit /b 1\r\ntype "%TOKENWALLET_MUSE_FIXTURE%"\r\n'
+    : '#!/bin/sh\n[ "$*" = "usage --json" ] || exit 1\ncat "$TOKENWALLET_MUSE_FIXTURE"\n',
+  { mode: 0o700 })
+
+  function setUsage(payload: unknown) {
+    fs.writeFileSync(fixture, JSON.stringify({ schemaVersion: 1, ...payload as object }))
+  }
+
+  try {
+    const asOfMs = Date.now()
+    setUsage({ allowance: {
+      tier: 'Power Usage', asOfMs,
+      window: { usedPercent: 37.5, resetsAtMs: asOfMs + 60_000 },
+      weekly: { usedPercent: 100, resetsAtMs: asOfMs + 86_400_000 },
+    } })
+    const usage = await collectQuotaForBrand('muse-code')
+    assert.equal(usage?.plan, 'Power Usage')
+    assert.equal(usage?.observedAt, asOfMs)
+    assert.deepEqual(usage?.meters.map(m => [m.meterKey, m.window, m.remaining, m.resetsAt]), [
+      ['5h', '5h', 62.5, asOfMs + 60_000],
+      ['7d', 'week', 0, asOfMs + 86_400_000],
+    ])
+
+    setUsage({ allowance: { window: null, weekly: { usedPercent: 0 } } })
+    assert.deepEqual((await collectQuotaForBrand('muse-code'))?.meters.map(m => [m.meterKey, m.remaining]), [
+      ['7d', 100],
+    ])
+    setUsage({ allowance: null, reason: 'api_key' })
+    assert.equal(await collectQuotaForBrand('muse-code'), null)
+    setUsage({ allowance: { window: { usedPercent: -3 } } })
+    assert.equal(await collectQuotaForBrand('muse-code'), null)
+  } finally {
+    if (previousPath === undefined) delete process.env.PATH
+    else process.env.PATH = previousPath
+    delete process.env.TOKENWALLET_MUSE_FIXTURE
+  }
+})
+
+test('status lines preserve exhaustion, units and observation time without storing session payloads', async () => {
+  const input = { product: 'gemini', email: 'private@example.invalid', quota: {
+    pro: { remaining_fraction: 0 }, pool: { remaining_amount: 17 }, hidden: { disabled: true, remaining_fraction: 1 },
+  } }
+  const gem = captureStatusQuota('gemini', input)
+  assert.deepEqual(gem?.meters.map(m => [m.kind, m.remaining]), [['percent', 0], ['count', 17]])
+  assert.deepEqual(await collectQuotaForBrand('gemini'), JSON.parse(JSON.stringify(gem)))
+  assert.ok(!fs.readFileSync(path.join(dir, 'gemini-quota.json'), 'utf8').includes('private@'))
+  const reset = Math.floor(Date.now() / 1000) + 3600
+  captureStatusQuota('claude', { rate_limits: { five_hour: { used_percentage: 25, resets_at: reset } } })
+  const claude = await collectQuotaForBrand('claude')
+  assert.equal(claude?.meters[0].remaining, 75)
+  assert.equal(claude?.meters[0].resetsAt, reset * 1000)
+})

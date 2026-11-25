@@ -105,10 +105,11 @@ export async function collectClaudeQuota(): Promise<QuotaSnapshot | null> {
   if (
     data.extra_usage?.is_enabled &&
     typeof data.extra_usage.monthly_limit === 'number' &&
-    data.extra_usage.monthly_limit > 0
+    data.extra_usage.monthly_limit > 0 &&
+    typeof data.extra_usage.used_credits === 'number'
   ) {
-    const used = Number(data.extra_usage.used_credits ?? 0)
-    const remaining = Math.max(0, Math.round((data.extra_usage.monthly_limit - used) * 100) / 100)
+    const used = data.extra_usage.used_credits
+    const remaining = Math.max(0, (data.extra_usage.monthly_limit - used) / 100)
     meters.push({
       meterKey: 'extra',
       product: 'claude-code',
@@ -116,7 +117,7 @@ export async function collectClaudeQuota(): Promise<QuotaSnapshot | null> {
       kind: 'balance',
       window: 'month',
       remaining,
-      total: data.extra_usage.monthly_limit,
+      total: data.extra_usage.monthly_limit / 100,
       unit: 'USD',
       observedAt: now,
     })

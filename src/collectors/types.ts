@@ -1,20 +1,12 @@
 import type { MeterReportItem } from '../api.js'
 
 export interface QuotaSnapshot {
-  brand: 'openai' | 'claude' | 'cursor' | 'gemini' | 'grok'
+  brand: 'openai' | 'claude' | 'gemini' | 'muse-code' | 'xai'
   plan?: string
   accountHint?: string
   observedAt: number
   source: string
   meters: MeterReportItem[]
-}
-
-export function maskEmail(email?: string | null): string | undefined {
-  if (!email || !email.includes('@')) return undefined
-  const [user, domain] = email.trim().split('@')
-  if (!user || !domain) return undefined
-  const prefix = user.length <= 2 ? user[0] : user.slice(0, 2)
-  return `${prefix}***@${domain}`
 }
 
 export function toRemainingPercent(usedPercent?: number): number | undefined {

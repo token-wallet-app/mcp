@@ -1,11 +1,12 @@
 #!/usr/bin/env node
+import { timingSafeEqual, createHash } from 'node:crypto'
 import http from 'node:http'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 
 import { apiSubmitReport } from './api.js'
 import { collectQuotaForBrand } from './collectors/index.js'
-import { getApiBaseUrl, loadConfig, markConnectionReported } from './config.js'
+import { configuredProvider, getApiBaseUrl, loadConfig, markConnectionReported } from './config.js'
 import { createTokenWalletMcpServer } from './server.js'
 
 function parseArgs() {
@@ -26,26 +27,22 @@ function startLocalAutoReporter() {
       const cfg = loadConfig()
       if (cfg.connections.length === 0) return
       const baseUrl = getApiBaseUrl()
-      const uniqueBrands = Array.from(new Set(cfg.connections.map((c) => c.brand)))
-      for (const brand of uniqueBrands) {
-        const snap = await collectQuotaForBrand(brand)
-        if (!snap || snap.meters.length === 0) continue
-        const sig = JSON.stringify(
-          snap.meters.map((m) => [m.meterKey, m.remaining, m.resetsAt ?? null]),
-        )
-        const matchingConns = cfg.connections.filter((c) => c.brand === brand)
-        for (const conn of matchingConns) {
-          if (lastFingerprintByCard.get(conn.cardId) === sig) continue
-          await apiSubmitReport(baseUrl, conn.writeToken, {
-            plan: snap.plan,
-            accountHint: snap.accountHint,
-            observedAt: snap.observedAt,
-            meters: snap.meters,
-          })
-          markConnectionReported(conn.cardId, Date.now())
-          lastFingerprintByCard.set(conn.cardId, sig)
-        }
-      }
+      const [conn] = cfg.connections
+      const snap = await collectQuotaForBrand(configuredProvider())
+      if (!snap?.meters.length) return
+      const sig = JSON.stringify(
+        [snap.plan, snap.meters.map((m) => [m.meterKey, m.remaining, m.resetsAt ?? null])],
+      )
+      if (lastFingerprintByCard.get(conn.cardId) === sig) return
+      const result = await apiSubmitReport(baseUrl, conn.writeToken, {
+        plan: snap.plan,
+        accountHint: snap.accountHint,
+        observedAt: snap.observedAt,
+        meters: snap.meters,
+      }).catch(() => null)
+      if (!result) return
+      markConnectionReported(conn.cardId, Date.now())
+      lastFingerprintByCard.set(conn.cardId, sig)
     } catch {
       // Ignore transient network errors during background sync
     }
@@ -66,10 +63,14 @@ async function startStdio() {
 }
 
 async function startHttp(port: number) {
+  const secret = process.env.TOKENWALLET_HTTP_TOKEN?.trim()
+  if (!secret) throw new Error('HTTP MCP 需要为此实例设置独立 TOKENWALLET_HTTP_TOKEN，并在客户端使用 Bearer 认证。')
+  const digest = (s: string) => createHash('sha256').update(s).digest()
+  const expected = digest('Bearer ' + secret)
   const httpServer = http.createServer(async (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*')
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS')
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, Mcp-Session-Id')
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, Authorization, Mcp-Session-Id')
 
     if (req.method === 'OPTIONS') {
       res.writeHead(204)
@@ -99,6 +100,11 @@ async function startHttp(port: number) {
     }
 
     if (pathname === '/' || pathname === '/mcp') {
+      if (!timingSafeEqual(expected, digest(req.headers.authorization ?? ''))) {
+        res.writeHead(401, { 'WWW-Authenticate': 'Bearer' })
+        res.end()
+        return
+      }
       try {
         const server = createTokenWalletMcpServer()
         const transport = new StreamableHTTPServerTransport({
@@ -131,6 +137,7 @@ async function startHttp(port: number) {
   })
 }
 
+configuredProvider()
 const { useHttp, port } = parseArgs()
 if (useHttp) {
   await startHttp(port)

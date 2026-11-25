@@ -8,29 +8,26 @@ Official MCP server for [TokenWallet](https://token-wallet.app) — connect your
 
 ## Installation
 
-### CLI (Codex CLI / Claude Code / Gemini CLI)
+### CLI (Codex CLI / Claude Code)
 
 ```bash
 # Codex CLI
-codex mcp add tokenwallet -- npx -y tokenwallet-mcp
+codex mcp add tokenwallet -- npx -y tokenwallet-mcp --provider openai
 
 # Claude Code
-claude mcp add tokenwallet -- npx -y tokenwallet-mcp
-
-# Gemini CLI
-gemini mcp add tokenwallet npx -y tokenwallet-mcp
+claude mcp add tokenwallet -- npx -y tokenwallet-mcp --provider claude
 ```
 
-### Desktop & IDE (Cursor / Antigravity / Claude Desktop / Windsurf / Cline & more)
+### Desktop & IDE (Claude Desktop / Windsurf / Cline & more)
 
-Add the following to your client's MCP configuration file (works with any MCP-compatible IDE or AI client):
+Add the following to your client's MCP configuration file and replace `<provider>` with the provider ID, such as `claude`.
 
 ```json
 {
   "mcpServers": {
     "tokenwallet": {
       "command": "npx",
-      "args": ["-y", "tokenwallet-mcp"]
+      "args": ["-y", "tokenwallet-mcp", "--provider", "<provider>"]
     }
   }
 }
@@ -46,7 +43,7 @@ Add to your user or workspace `.vscode/mcp.json`:
     "tokenwallet": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "tokenwallet-mcp"]
+      "args": ["-y", "tokenwallet-mcp", "--provider", "<provider>"]
     }
   }
 }
@@ -57,7 +54,7 @@ Add to your user or workspace `.vscode/mcp.json`:
 1. After installation, start a conversation in your AI client and say:  
    **"Connect to TokenWallet"**
 2. Open the **TokenWallet** app on your phone, tap **+** → select the platform → **Scan QR Code** (or enter the 8-character pairing code manually).
-3. Once connected, your quota updates will sync to the TokenWallet app automatically.
+3. After pairing, view your quota in TokenWallet.
 
 ---
 
@@ -67,20 +64,17 @@ Add to your user or workspace `.vscode/mcp.json`:
 
 ### 安装方式
 
-#### 命令行客户端（Codex CLI / Claude Code / Gemini CLI）
+#### 命令行客户端（Codex CLI / Claude Code）
 
 ```bash
 # Codex CLI
-codex mcp add tokenwallet -- npx -y tokenwallet-mcp
+codex mcp add tokenwallet -- npx -y tokenwallet-mcp --provider openai
 
 # Claude Code
-claude mcp add tokenwallet -- npx -y tokenwallet-mcp
-
-# Gemini CLI
-gemini mcp add tokenwallet npx -y tokenwallet-mcp
+claude mcp add tokenwallet -- npx -y tokenwallet-mcp --provider claude
 ```
 
-#### 桌面端与 IDE（Cursor / Antigravity / Claude Desktop / Windsurf / Cline 等）
+#### 桌面端与 IDE（Claude Desktop / Windsurf / Cline 等）
 
 在对应客户端的 MCP 配置文件中加入（其他任何支持 MCP 协议的 IDE 或 AI 客户端均可按相同方式配置使用）：
 
@@ -89,7 +83,7 @@ gemini mcp add tokenwallet npx -y tokenwallet-mcp
   "mcpServers": {
     "tokenwallet": {
       "command": "npx",
-      "args": ["-y", "tokenwallet-mcp"]
+      "args": ["-y", "tokenwallet-mcp", "--provider", "<provider>"]
     }
   }
 }
@@ -105,15 +99,17 @@ gemini mcp add tokenwallet npx -y tokenwallet-mcp
     "tokenwallet": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "tokenwallet-mcp"]
+      "args": ["-y", "tokenwallet-mcp", "--provider", "<provider>"]
     }
   }
 }
 ```
+
+将配置中的 `<provider>` 替换为对应的供应商 ID，例如 `claude`。
 
 ### 快速开始
 
 1. 安装完成后，在 AI 客户端对话中输入：  
    **「帮我连接 TokenWallet」**
 2. 打开手机上的 **词元钱包（TokenWallet）** App，点击右上角 **+** → 选择对应平台 → **扫描二维码**（若无法扫码可手动输入 8 位配对码）。
-3. 绑定完成后，额度将自动同步至你的词元钱包 App。
+3. 配对完成后，在词元钱包中查看额度。

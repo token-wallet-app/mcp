@@ -12,10 +12,10 @@ import {
   apiPingNode,
   apiPollMcpSession,
   apiSubmitReport,
-  type MeterReportItem,
 } from './api.js'
 import { collectQuotaForBrand } from './collectors/index.js'
 import {
+  configuredProvider,
   getApiBaseUrl,
   loadConfig,
   markConnectionReported,
@@ -26,11 +26,19 @@ import {
   type PendingSession,
 } from './config.js'
 
+const sourceHelp: Record<string, string> = {
+  claude: '登录本机 Claude Code，或设置 Claude statusLine 采集器并完成一个回合。',
+  gemini: '先在本机终端登录 Gemini CLI（生成 ~/.gemini/oauth_creds.json），或配置 Gemini CLI statusLine 采集器。',
+  'muse-code': '请在本机登录 Muse Code 订阅账号（CLI 1.4.13 或更新版本），并运行 muse usage --json 确认能读到套餐额度。',
+  xai: '检查 XAI_MANAGEMENT_API_KEY 的账单权限和 XAI_TEAM_ID。',
+  other: '自定义卡片由客户端从额度来源读取余量，再调用 report_quota 上报。可在客户端配置定时任务或用量事件来触发。',
+}
+
 const meterSchema = z.object({
   meterKey: z.string().min(1).describe('Unique meter key, e.g. "5h", "7d", "balance:USD"'),
   product: z.string().optional().describe('Product identifier, e.g. "chatgpt", "codex", "claude-code"'),
   label: z.string().min(1).describe('Human-readable label, e.g. "5 小时", "每周额度", "可用余额"'),
-  kind: z.enum(['percent', 'balance']).describe('"percent" for 0-100% quotas, "balance" for currency/credits'),
+  kind: z.enum(['percent', 'count', 'balance']).describe('"percent" for 0-100% quotas, "balance" for currency/credits'),
   window: z.enum(['5h', 'day', 'week', 'month', 'rolling']).optional(),
   modelGroup: z.string().optional(),
   remaining: z.number().describe('Remaining amount or percentage (0-100)'),
@@ -103,6 +111,7 @@ async function syncAllPendingSessions(): Promise<BoundConnection[]> {
 }
 
 export function createTokenWalletMcpServer(): McpServer {
+  const provider = configuredProvider()
   const server = new McpServer({
     name: 'tokenwallet-mcp',
     version: SERVER_VERSION,
@@ -115,13 +124,10 @@ export function createTokenWalletMcpServer(): McpServer {
       description:
         'Generate a QR code and pairing link so the user can scan with the TokenWallet mobile app to bind this AI client and sync token quotas.',
       inputSchema: {
-        brand: z
-          .enum(['openai', 'claude', 'gemini', 'cursor', 'grok', 'openrouter', 'deepseek', 'other'])
-          .default('openai')
-          .describe('Provider brand (openai, claude, gemini, cursor, grok, openrouter, deepseek, other)'),
-        provider: z.string().optional().describe('Custom display name for the provider'),
+        provider: z.literal(provider).optional().describe('Provider configured for this installation'),
+        displayName: z.string().optional().describe('Optional card display name'),
         nodeLabel: z.string().optional().describe('Friendly name for this client/machine, e.g. "MacBook ChatGPT"'),
-        source: z.string().optional().describe('Client source identifier, e.g. "chatgpt", "codex", "claude-code", "cursor", "gemini-cli"'),
+        source: z.string().optional().describe('Client source identifier, e.g. "chatgpt", "codex", "claude-code", "gemini-cli"'),
         plan: z.string().optional().describe('Subscription plan name, e.g. "Plus", "Pro", "AI Pro"'),
         accountHint: z.string().optional().describe('Optional masked account hint, e.g. "u***@gmail.com"'),
         meters: z.array(meterSchema).optional().describe('Optional initial quota meters to populate immediately upon scan'),
@@ -129,26 +135,28 @@ export function createTokenWalletMcpServer(): McpServer {
     },
     async (args) => {
       const baseUrl = getApiBaseUrl()
-      const localQuota =
-        !args.meters || args.meters.length === 0
-          ? await collectQuotaForBrand(args.brand)
-          : null
+      const requiresCollector = provider === 'claude' || provider === 'gemini' || provider === 'muse-code' || provider === 'xai'
+      const localQuota = requiresCollector || !args.meters?.length ? await collectQuotaForBrand(provider) : null
+      if (requiresCollector && !localQuota?.meters.length) {
+        return { isError: true, content: [{ type: 'text', text: sourceHelp[provider] }] }
+      }
       const created = await apiCreateMcpSession(baseUrl, {
-        brand: args.brand,
-        provider: args.provider,
+        provider,
+        displayName: args.displayName,
         nodeLabel: args.nodeLabel,
         source: args.source ?? localQuota?.source ?? 'mcp',
         plan: args.plan ?? localQuota?.plan,
         accountHint: args.accountHint ?? localQuota?.accountHint,
-        meters: (args.meters as MeterReportItem[] | undefined) ?? localQuota?.meters,
+        meters: localQuota?.meters ?? args.meters,
       })
 
+      if (created.provider !== provider) throw new Error('中转服务返回了不同的供应商，请检查服务版本。')
       const pending: PendingSession = {
         sessionId: created.sessionId,
-        mcpCode: created.mcpCode,
+        mcpCode: created.code,
         pollToken: created.pollToken,
-        brand: created.brand,
-        provider: created.provider,
+        brand: created.provider,
+        provider: created.displayName,
         deepLink: created.deepLink,
         webLink: created.webLink,
         expiresAt: created.expiresAt,
@@ -164,11 +172,12 @@ export function createTokenWalletMcpServer(): McpServer {
       const base64Png = qrDataUrl.replace(/^data:image\/png;base64,/, '')
       const asciiQr = await QRCode.toString(created.qrPayload, { type: 'utf8' })
       const expiresInMin = Math.max(1, Math.round((created.expiresAt - Date.now()) / 60_000))
+      const cardLabel = provider === 'other' ? '自定义卡片' : created.displayName
 
       const summary = [
-        `请打开 TokenWallet App，进入「添加卡片 → ${created.provider}」，点击「扫描二维码」扫描下方二维码即可完成连接（有效期约 ${expiresInMin} 分钟）：`,
+        `请打开 TokenWallet App，进入「添加卡片 → ${cardLabel}」，点击「扫描二维码」扫描下方二维码即可完成连接（有效期约 ${expiresInMin} 分钟）：`,
         '',
-        `连接码：${created.mcpCode}`,
+        `连接码：${created.code}`,
         `手机直达链接：${created.deepLink}`,
         `网页跳转链接：${created.webLink}`,
         '',
@@ -176,6 +185,9 @@ export function createTokenWalletMcpServer(): McpServer {
         asciiQr.trimEnd(),
         '```',
         '',
+        provider === 'other' || (!localQuota && !args.meters?.length)
+          ? sourceHelp[provider] ?? '等待首次额度上报。'
+          : '',
         '扫码后本 MCP 会自动完成配对并保存只写上报凭证；也可以调用 `check_connection_status` 立即确认绑定状态。',
       ].join('\n')
 
@@ -246,8 +258,8 @@ export function createTokenWalletMcpServer(): McpServer {
       title: 'Report Quota to TokenWallet',
       description: 'Push real-time remaining token quota or balance meters to a bound TokenWallet card.',
       inputSchema: {
-        cardId: z.string().optional().describe('Target cardId (optional; defaults to matching brand or latest bound card)'),
-        brand: z.string().optional().describe('Brand filter when cardId is omitted, e.g. "openai", "claude"'),
+        cardId: z.string().optional().describe('Target cardId; may be omitted when exactly one card matches'),
+        provider: z.literal(provider).optional(),
         plan: z.string().optional().describe('Optional updated plan name, e.g. "Plus", "Pro"'),
         accountHint: z.string().optional().describe('Optional masked account hint'),
         meters: z.array(meterSchema).min(1).describe('One or more quota meters to report'),
@@ -256,10 +268,8 @@ export function createTokenWalletMcpServer(): McpServer {
     async (args) => {
       await syncAllPendingSessions()
       const cfg = loadConfig()
-      const conn =
-        (args.cardId && cfg.connections.find((c) => c.cardId === args.cardId)) ||
-        (args.brand && cfg.connections.find((c) => c.brand === args.brand)) ||
-        cfg.connections[0]
+      const matches = cfg.connections.filter((c) => (!args.cardId || args.cardId === c.cardId) && provider === c.brand)
+      const conn = matches.length === 1 ? matches[0] : undefined
 
       if (!conn) {
         return {
@@ -267,7 +277,7 @@ export function createTokenWalletMcpServer(): McpServer {
           content: [
             {
               type: 'text',
-              text: '尚未绑定任何 TokenWallet 卡片。请先调用 `connect_tokenwallet` 生成二维码并在手机 App 中扫码绑定。',
+              text: '请用 list_connections 查看卡片，并指定正确的 cardId 后重试。',
             },
           ],
         }
@@ -290,7 +300,7 @@ export function createTokenWalletMcpServer(): McpServer {
         content: [
           {
             type: 'text',
-            text: `已上报 ${conn.provider}（cardId=${res.cardId}）最新额度，更新字段：${res.updatedMeters.join(', ') || '无'}，服务端版本 rev=${res.revision}。`,
+            text: `已上报 ${conn.provider}（cardId=${res.cardId}）最新额度，同步完成。`,
           },
         ],
       }
@@ -302,67 +312,26 @@ export function createTokenWalletMcpServer(): McpServer {
     {
       title: 'Sync Real Local AI Client Quotas',
       description:
-        'Collect real-time remaining quotas from locally installed AI clients (Codex CLI, Claude Code, Cursor, Gemini CLI, Grok/xAI) and push updates to bound TokenWallet cards.',
+        'Collect real-time remaining quotas from locally installed AI clients (Codex CLI, Claude Code, Gemini CLI, Muse Code, xAI) and push updates to bound TokenWallet cards.',
       inputSchema: {
-        brand: z
-          .enum(['openai', 'claude', 'cursor', 'gemini', 'grok'])
-          .optional()
-          .describe('Optional specific brand to sync; omit to sync all bound local providers'),
+        provider: z.literal(provider).optional(),
         cardId: z.string().optional().describe('Optional specific bound cardId'),
       },
     },
-    async ({ brand, cardId }) => {
+    async ({ cardId }) => {
       await syncAllPendingSessions()
       const cfg = loadConfig()
       const baseUrl = getApiBaseUrl()
-      const targetBrands = brand
-        ? [brand]
-        : Array.from(new Set(cfg.connections.map((c) => c.brand)))
-
-      if (targetBrands.length === 0) {
-        return {
-          isError: true,
-          content: [
-            {
-              type: 'text',
-              text: '尚未绑定任何 TokenWallet 卡片。请先调用 connect_tokenwallet 生成二维码并在手机 App 中扫码绑定。',
-            },
-          ],
-        }
-      }
-
-      const lines: string[] = []
-      for (const b of targetBrands) {
-        const snapshot = await collectQuotaForBrand(b)
-        if (!snapshot) {
-          lines.push(`- ${b}: 未检测到本机可用额度数据源`)
-          continue
-        }
-        const conn =
-          (cardId && cfg.connections.find((c) => c.cardId === cardId)) ||
-          cfg.connections.find((c) => c.brand === b)
-        if (!conn) {
-          lines.push(
-            `- ${b}: 已采集到真实额度（${snapshot.meters.map((m) => `${m.label} ${m.remaining}${m.unit ?? ''}`).join('，')}），但尚未绑定卡片`,
-          )
-          continue
-        }
-        const res = await apiSubmitReport(baseUrl, conn.writeToken, {
-          plan: snapshot.plan,
-          accountHint: snapshot.accountHint,
-          observedAt: snapshot.observedAt,
-          meters: snapshot.meters,
-        })
-        markConnectionReported(conn.cardId, Date.now())
-        const summary = snapshot.meters
-          .map((m) => `${m.label} ${m.remaining}${m.unit ?? ''}`)
-          .join('，')
-        lines.push(`- ${conn.provider} (cardId=${res.cardId}): 已同步 ${summary}`)
-      }
-
-      return {
-        content: [{ type: 'text', text: lines.join('\n') }],
-      }
+      const conn = cfg.connections.find(c => c.brand === provider && (!cardId || c.cardId === cardId))
+      if (!conn) return { isError: true, content: [{ type: 'text', text: '当前实例没有匹配的绑定。' }] }
+      const snapshot = await collectQuotaForBrand(provider)
+      if (!snapshot) return { isError: true, content: [{ type: 'text', text: sourceHelp[provider] ?? '请检查本机登录状态。' }] }
+      await apiSubmitReport(baseUrl, conn.writeToken, {
+        plan: snapshot.plan, accountHint: snapshot.accountHint,
+        observedAt: snapshot.observedAt, meters: snapshot.meters,
+      })
+      markConnectionReported(conn.cardId, Date.now())
+      return { content: [{ type: 'text', text: '额度已同步至钱包。' }] }
     },
   )
 

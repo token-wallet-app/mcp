@@ -10,6 +10,12 @@ interface GeminiOAuthCreds {
   expiry_date?: number
 }
 
+interface GeminiLoadCodeAssistResponse {
+  cloudaicompanionProject?: string | { id?: string }
+  currentTier?: { id?: string; name?: string }
+  paidTier?: { id?: string; name?: string }
+}
+
 interface GeminiQuotaBucket {
   modelId?: string
   remainingFraction?: number
@@ -25,38 +31,74 @@ function readGeminiAccessToken(): string | null {
   if (envToken) return envToken
 
   const geminiHome = process.env.GEMINI_CLI_HOME || path.join(os.homedir(), '.gemini')
-  const credCandidates = [
-    path.join(geminiHome, 'oauth_creds.json'),
-    path.join(geminiHome, 'antigravity', 'oauth_creds.json'),
-  ]
-  for (const file of credCandidates) {
-    if (!fs.existsSync(file)) continue
-    try {
-      const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as GeminiOAuthCreds
-      if (parsed.access_token?.trim()) {
-        return parsed.access_token.trim()
-      }
-    } catch {
-      // Try next candidate
-    }
+  const credFile = path.join(geminiHome, 'oauth_creds.json')
+  if (!fs.existsSync(credFile)) return null
+
+  try {
+    const parsed = JSON.parse(fs.readFileSync(credFile, 'utf8')) as GeminiOAuthCreds
+    return parsed.access_token?.trim() || null
+  } catch {
+    return null
   }
-  return null
+}
+
+async function resolveCodeAssistContext(
+  headers: Record<string, string>,
+): Promise<{ project?: string; plan?: string }> {
+  const res = await fetch('https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      metadata: {
+        ideType: 'GEMINI_CLI',
+        pluginType: 'GEMINI',
+      },
+    }),
+    signal: AbortSignal.timeout(6000),
+  }).catch(() => null)
+
+  if (!res || !res.ok) return {}
+  const payload = (await res.json().catch(() => null)) as GeminiLoadCodeAssistResponse | null
+  if (!payload) return {}
+
+  const rawProj = payload.cloudaicompanionProject
+  const project =
+    typeof rawProj === 'string'
+      ? rawProj.trim() || undefined
+      : typeof rawProj?.id === 'string'
+        ? rawProj.id.trim() || undefined
+        : undefined
+  const tierName = (payload.paidTier?.name || payload.currentTier?.name || '').trim() || undefined
+  return { project, plan: tierName }
 }
 
 export async function collectGeminiQuota(): Promise<QuotaSnapshot | null> {
   const token = readGeminiAccessToken()
   if (!token) return null
 
-  const res = await fetch('https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota', {
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  }
+
+  const { project, plan } = await resolveCodeAssistContext(headers)
+
+  let res = await fetch('https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota', {
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
-    body: JSON.stringify({}),
+    headers,
+    body: JSON.stringify(project ? { project } : {}),
     signal: AbortSignal.timeout(8000),
   }).catch(() => null)
+
+  if ((!res || !res.ok) && project) {
+    res = await fetch('https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({}),
+      signal: AbortSignal.timeout(8000),
+    }).catch(() => null)
+  }
 
   if (!res || !res.ok) return null
   const data = (await res.json().catch(() => null)) as GeminiQuotaResponse | null
@@ -70,7 +112,7 @@ export async function collectGeminiQuota(): Promise<QuotaSnapshot | null> {
 
   const pickLowest = (list: GeminiQuotaBucket[]) =>
     list
-      .filter((b) => typeof b.remainingFraction === 'number')
+      .filter((b) => typeof b.remainingFraction === 'number' && Number.isFinite(b.remainingFraction))
       .sort((a, b) => (a.remainingFraction ?? 1) - (b.remainingFraction ?? 1))[0]
 
   const pro = pickLowest(proBuckets)
@@ -113,7 +155,7 @@ export async function collectGeminiQuota(): Promise<QuotaSnapshot | null> {
       meters.push({
         meterKey: 'default',
         product: 'gemini',
-        label: first.modelId || 'Google AI',
+        label: first.modelId || 'Gemini',
         kind: 'percent',
         window: 'day',
         remaining: Math.max(0, Math.min(100, Math.round(first.remainingFraction * 1000) / 10)),
@@ -129,6 +171,7 @@ export async function collectGeminiQuota(): Promise<QuotaSnapshot | null> {
 
   return {
     brand: 'gemini',
+    plan,
     observedAt: now,
     source: 'gemini-cli',
     meters,

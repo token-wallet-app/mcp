@@ -3,12 +3,9 @@ import type { QuotaSnapshot } from './types.js'
 
 interface XaiPrepaidBalanceResponse {
   total?: { val?: string | number }
-  remaining?: { val?: string | number }
-  remaining_balance?: number
-  balance?: number
 }
 
-export async function collectGrokQuota(): Promise<QuotaSnapshot | null> {
+export async function collectXaiQuota(): Promise<QuotaSnapshot | null> {
   const mgmtKey = process.env.XAI_MANAGEMENT_API_KEY?.trim()
   const teamId = process.env.XAI_TEAM_ID?.trim()
   if (!mgmtKey || !teamId) return null
@@ -25,16 +22,17 @@ export async function collectGrokQuota(): Promise<QuotaSnapshot | null> {
     },
   ).catch(() => null)
 
-  if (!res || !res.ok) return null
+  if (!res) throw new Error('无法连接 xAI Management API，请检查本机网络。')
+  if (!res.ok) throw new Error('xAI 账单查询失败（HTTP ' + res.status + '），请检查团队 ID 和管理密钥的账单读取权限。')
   const data = (await res.json().catch(() => null)) as XaiPrepaidBalanceResponse | null
   if (!data) return null
 
-  const rawRemaining =
-    data.remaining?.val ?? data.remaining_balance ?? data.balance ?? data.total?.val
-  const remainingNum = typeof rawRemaining === 'string' ? Number(rawRemaining) : rawRemaining
-  if (typeof remainingNum !== 'number' || !Number.isFinite(remainingNum)) return null
+  const raw = data.total?.val
+  if (typeof raw !== 'number' && !(typeof raw === 'string' && /^-?\d+$/.test(raw))) return null
+  const cents = Number(raw)
+  if (!Number.isSafeInteger(cents)) return null
 
-  // xAI billing API may return cents or dollars depending on field; normalize cleanly
+  // Prepaid credits are negative entries on the USD-cent ledger.
   const now = Date.now()
   const meters: MeterReportItem[] = [
     {
@@ -42,14 +40,14 @@ export async function collectGrokQuota(): Promise<QuotaSnapshot | null> {
       product: 'xai',
       label: '可用余额',
       kind: 'balance',
-      remaining: Math.round(remainingNum * 100) / 100,
+      remaining: Math.max(0, -cents / 100),
       unit: 'USD',
       observedAt: now,
     },
   ]
 
   return {
-    brand: 'grok',
+    brand: 'xai',
     observedAt: now,
     source: 'xai-billing',
     meters,

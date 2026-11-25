@@ -33,8 +33,17 @@ export interface McpConfig {
 
 const DEFAULT_API_URL =
   process.env.TOKENWALLET_API_URL || 'https://api.token-wallet.app/v1'
-const CONFIG_DIR = process.env.TOKENWALLET_MCP_HOME || path.join(os.homedir(), '.tokenwallet-mcp')
-const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json')
+export const CONFIG_DIR = process.env.TOKENWALLET_MCP_HOME || path.join(os.homedir(), '.tokenwallet-mcp')
+const providerIds = ['openai', 'claude', 'gemini', 'muse-code', 'xai', 'deepseek', 'openrouter', 'other'] as const
+export type ProviderId = typeof providerIds[number]
+
+export function configuredProvider(): ProviderId {
+  const index = process.argv.indexOf('--provider')
+  const value = index < 0 ? process.env.TOKENWALLET_PROVIDER : process.argv[index + 1]
+  const provider = providerIds.find(id => id === value)
+  if (!provider) throw new Error('请在本客户端的 MCP 启动参数中指定 --provider，或设置 TOKENWALLET_PROVIDER。支持：' + providerIds.join(', '))
+  return provider
+}
 
 export function getApiBaseUrl(): string {
   const cfg = loadConfig()
@@ -42,13 +51,15 @@ export function getApiBaseUrl(): string {
 }
 
 export function loadConfig(): McpConfig {
+  const provider = configuredProvider()
+  const file = path.join(CONFIG_DIR, provider, 'config.json')
   try {
-    if (fs.existsSync(CONFIG_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')) as Partial<McpConfig>
+    if (fs.existsSync(file)) {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<McpConfig>
       return {
         apiBaseUrl: parsed.apiBaseUrl || DEFAULT_API_URL,
-        connections: Array.isArray(parsed.connections) ? parsed.connections : [],
-        pendingSessions: Array.isArray(parsed.pendingSessions) ? parsed.pendingSessions : [],
+        connections: Array.isArray(parsed.connections) ? parsed.connections.filter(c => c.brand === provider).slice(0, 1) : [],
+        pendingSessions: Array.isArray(parsed.pendingSessions) ? parsed.pendingSessions.filter(s => s.brand === provider) : [],
       }
     }
   } catch {
@@ -62,8 +73,9 @@ export function loadConfig(): McpConfig {
 }
 
 export function saveConfig(config: McpConfig): void {
-  fs.mkdirSync(CONFIG_DIR, { recursive: true })
-  fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2), { encoding: 'utf8', mode: 0o600 })
+  const directory = path.join(CONFIG_DIR, configuredProvider())
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
+  fs.writeFileSync(path.join(directory, 'config.json'), JSON.stringify(config, null, 2), { encoding: 'utf8', mode: 0o600 })
 }
 
 export function savePendingSession(session: PendingSession): void {
@@ -85,12 +97,7 @@ export function removePendingSession(sessionId: string): void {
 
 export function upsertBoundConnection(conn: BoundConnection): void {
   const cfg = loadConfig()
-  const existingIdx = cfg.connections.findIndex((c) => c.cardId === conn.cardId)
-  if (existingIdx >= 0) {
-    cfg.connections[existingIdx] = conn
-  } else {
-    cfg.connections.unshift(conn)
-  }
+  cfg.connections = [conn]
   saveConfig(cfg)
 }
 

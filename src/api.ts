@@ -2,7 +2,7 @@ export interface MeterReportItem {
   meterKey: string
   product?: string
   label: string
-  kind: 'percent' | 'balance'
+  kind: 'percent' | 'count' | 'balance'
   window?: '5h' | 'day' | 'week' | 'month' | 'rolling'
   modelGroup?: string
   remaining: number
@@ -14,10 +14,10 @@ export interface MeterReportItem {
 
 export interface CreateMcpSessionResponse {
   sessionId: string
-  mcpCode: string
+  code: string
   pollToken: string
-  brand: string
   provider: string
+  displayName: string
   deepLink: string
   webLink: string
   qrPayload: string
@@ -86,8 +86,8 @@ async function requestJson<T>(
 export function apiCreateMcpSession(
   baseUrl: string,
   params: {
-    brand: string
-    provider?: string
+    provider: string
+    displayName?: string
     nodeLabel?: string
     source?: string
     plan?: string

@@ -12,10 +12,10 @@ Official MCP server for [TokenWallet](https://token-wallet.app) — connect your
 
 ```bash
 # Codex CLI
-codex mcp add tokenwallet -- npx -y tokenwallet-mcp --provider openai
+codex mcp add tokenwallet -- npx -y --prefer-online tokenwallet-mcp@latest --provider openai
 
 # Claude Code
-claude mcp add tokenwallet -- npx -y tokenwallet-mcp --provider claude
+claude mcp add tokenwallet -- npx -y --prefer-online tokenwallet-mcp@latest --provider claude
 ```
 
 ### Desktop & IDE (Claude Desktop / Windsurf / Cline & more)
@@ -27,7 +27,7 @@ Add the following to your client's MCP configuration file and replace `<provider
   "mcpServers": {
     "tokenwallet": {
       "command": "npx",
-      "args": ["-y", "tokenwallet-mcp", "--provider", "<provider>"]
+      "args": ["-y", "--prefer-online", "tokenwallet-mcp@latest", "--provider", "<provider>"]
     }
   }
 }
@@ -43,7 +43,7 @@ Add to your user or workspace `.vscode/mcp.json`:
     "tokenwallet": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "tokenwallet-mcp", "--provider", "<provider>"]
+      "args": ["-y", "--prefer-online", "tokenwallet-mcp@latest", "--provider", "<provider>"]
     }
   }
 }
@@ -55,6 +55,10 @@ Add to your user or workspace `.vscode/mcp.json`:
    **"Connect to TokenWallet"**
 2. Open the **TokenWallet** app on your phone, tap **+** → select the platform → **Scan QR Code** (or enter the 8-character pairing code manually).
 3. After pairing, view your quota in TokenWallet.
+
+### Updates
+
+The launch command resolves npm's latest stable version whenever the client starts the MCP server. To update an older setup, tell your agent **“Update my existing TokenWallet MCP and use the latest stable release without pinning a version.”** Clients that support MCP prompts can also use `update_tokenwallet`. The `check_tokenwallet_updates` tool reports the version of the running process and the latest npm release.
 
 ---
 
@@ -68,10 +72,10 @@ Add to your user or workspace `.vscode/mcp.json`:
 
 ```bash
 # Codex CLI
-codex mcp add tokenwallet -- npx -y tokenwallet-mcp --provider openai
+codex mcp add tokenwallet -- npx -y --prefer-online tokenwallet-mcp@latest --provider openai
 
 # Claude Code
-claude mcp add tokenwallet -- npx -y tokenwallet-mcp --provider claude
+claude mcp add tokenwallet -- npx -y --prefer-online tokenwallet-mcp@latest --provider claude
 ```
 
 #### 桌面端与 IDE（Claude Desktop / Windsurf / Cline 等）
@@ -83,7 +87,7 @@ claude mcp add tokenwallet -- npx -y tokenwallet-mcp --provider claude
   "mcpServers": {
     "tokenwallet": {
       "command": "npx",
-      "args": ["-y", "tokenwallet-mcp", "--provider", "<provider>"]
+      "args": ["-y", "--prefer-online", "tokenwallet-mcp@latest", "--provider", "<provider>"]
     }
   }
 }
@@ -99,7 +103,7 @@ claude mcp add tokenwallet -- npx -y tokenwallet-mcp --provider claude
     "tokenwallet": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "tokenwallet-mcp", "--provider", "<provider>"]
+      "args": ["-y", "--prefer-online", "tokenwallet-mcp@latest", "--provider", "<provider>"]
     }
   }
 }
@@ -113,6 +117,12 @@ claude mcp add tokenwallet -- npx -y tokenwallet-mcp --provider claude
    **「帮我连接 TokenWallet」**
 2. 打开手机上的 **词元钱包（TokenWallet）** App，点击右上角 **+** → 选择对应平台 → **扫描二维码**（若无法扫码可手动输入 8 位配对码）。
 3. 配对完成后，在词元钱包中查看额度。
+
+### 更新 MCP
+
+配置中的 `@latest` 是 npm 的发布标签。客户端每次启动 MCP 时都会在线解析最新稳定版，无需在配置里改版本号。已经在运行的 MCP 会检查更新，并在有新版时提示重新加载。
+
+已有安装可以直接告诉原来的 AI 助手：**「帮我升级现有的 TokenWallet MCP，以后每次连接用 npm 最新版，保留现有供应商和连接配置。」** 支持 MCP 提示词的客户端也可以选用 `update_tokenwallet`，或让助手调用 `check_tokenwallet_updates` 查看当前运行版本和 npm 最新版。
 
 ### 发布 npm 新版本
 

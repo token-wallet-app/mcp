@@ -6,7 +6,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 
 import { apiSubmitReport } from './api.js'
 import { collectQuotaForBrand } from './collectors/index.js'
-import { configuredProvider, getApiBaseUrl, loadConfig, markConnectionReported } from './config.js'
+import { explicitProvider, getApiBaseUrl, loadConfig, markConnectionReported, type ProviderId } from './config.js'
 import { createTokenWalletMcpServer } from './server.js'
 
 function parseArgs() {
@@ -20,15 +20,15 @@ function parseArgs() {
   return { useHttp, port }
 }
 
-function startLocalAutoReporter() {
+function startLocalAutoReporter(provider: ProviderId) {
   const lastFingerprintByCard = new Map<string, string>()
   const tick = async () => {
     try {
-      const cfg = loadConfig()
+      const cfg = loadConfig(provider)
       if (cfg.connections.length === 0) return
-      const baseUrl = getApiBaseUrl()
+      const baseUrl = getApiBaseUrl(provider)
       const [conn] = cfg.connections
-      const snap = await collectQuotaForBrand(configuredProvider())
+      const snap = await collectQuotaForBrand(provider)
       if (!snap?.meters.length) return
       const sig = JSON.stringify(
         [
@@ -48,7 +48,7 @@ function startLocalAutoReporter() {
         meters: snap.meters,
       }).catch(() => null)
       if (!result) return
-      markConnectionReported(conn.cardId, Date.now())
+      markConnectionReported(conn.cardId, Date.now(), provider)
       lastFingerprintByCard.clear()
       lastFingerprintByCard.set(connection, sig)
     } catch {
@@ -63,10 +63,9 @@ function startLocalAutoReporter() {
 }
 
 async function startStdio() {
-  const server = createTokenWalletMcpServer()
+  const server = createTokenWalletMcpServer(startLocalAutoReporter)
   const transport = new StdioServerTransport()
   await server.connect(transport)
-  startLocalAutoReporter()
   console.error(`[tokenwallet-mcp] stdio ready (API: ${getApiBaseUrl()})`)
 }
 
@@ -145,7 +144,7 @@ async function startHttp(port: number) {
   })
 }
 
-configuredProvider()
+explicitProvider()
 const { useHttp, port } = parseArgs()
 if (useHttp) {
   await startHttp(port)

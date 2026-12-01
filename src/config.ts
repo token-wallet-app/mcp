@@ -34,25 +34,41 @@ export interface McpConfig {
 const DEFAULT_API_URL =
   process.env.TOKENWALLET_API_URL || 'https://api.token-wallet.app/v1'
 export const CONFIG_DIR = process.env.TOKENWALLET_MCP_HOME || path.join(os.homedir(), '.tokenwallet-mcp')
-const providerIds = ['openai', 'claude', 'gemini', 'muse-code', 'xai', 'deepseek', 'openrouter', 'other'] as const
+export const providerIds = ['openai', 'claude', 'gemini', 'muse-code', 'xai', 'deepseek', 'openrouter', 'other'] as const
 export type ProviderId = typeof providerIds[number]
 
-export function configuredProvider(): ProviderId {
+export function explicitProvider(): ProviderId | undefined {
   const index = process.argv.indexOf('--provider')
   const value = index < 0 ? process.env.TOKENWALLET_PROVIDER : process.argv[index + 1]
+  if (index < 0 && !value) return undefined
   const provider = providerIds.find(id => id === value)
   if (!provider) throw new Error('请在本客户端的 MCP 启动参数中指定 --provider，或设置 TOKENWALLET_PROVIDER。支持：' + providerIds.join(', '))
   return provider
 }
 
-export function getApiBaseUrl(): string {
-  const cfg = loadConfig()
-  return (process.env.TOKENWALLET_API_URL || cfg.apiBaseUrl || DEFAULT_API_URL).replace(/\/+$/, '')
+export function configuredProvider(): ProviderId {
+  const provider = explicitProvider()
+  if (!provider) throw new Error('请为 TokenWallet MCP 指定 --provider。支持：' + providerIds.join(', '))
+  return provider
 }
 
-export function loadConfig(): McpConfig {
-  const provider = configuredProvider()
-  const file = path.join(CONFIG_DIR, provider, 'config.json')
+export function providerForClient(clientName: string | undefined): ProviderId | undefined {
+  const parts = clientName?.toLowerCase().split(/[^a-z0-9]+/) ?? []
+  if (parts.includes('codex')) return 'openai'
+  if (parts.includes('claude')) return 'claude'
+  if (parts.includes('gemini')) return 'gemini'
+  if (parts.includes('muse') && parts.includes('code')) return 'muse-code'
+  return undefined
+}
+
+export function getApiBaseUrl(provider = explicitProvider()): string {
+  const url = process.env.TOKENWALLET_API_URL || (provider ? loadConfig(provider).apiBaseUrl : DEFAULT_API_URL)
+  return url.replace(/\/+$/, '')
+}
+
+export function loadConfig(provider = configuredProvider()): McpConfig {
+  const scoped = path.join(CONFIG_DIR, provider, 'config.json')
+  const file = fs.existsSync(scoped) ? scoped : path.join(CONFIG_DIR, 'config.json')
   try {
     if (fs.existsSync(file)) {
       const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<McpConfig>
@@ -72,40 +88,40 @@ export function loadConfig(): McpConfig {
   }
 }
 
-export function saveConfig(config: McpConfig): void {
-  const directory = path.join(CONFIG_DIR, configuredProvider())
+export function saveConfig(config: McpConfig, provider = configuredProvider()): void {
+  const directory = path.join(CONFIG_DIR, provider)
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
   fs.writeFileSync(path.join(directory, 'config.json'), JSON.stringify(config, null, 2), { encoding: 'utf8', mode: 0o600 })
 }
 
-export function savePendingSession(session: PendingSession): void {
-  const cfg = loadConfig()
+export function savePendingSession(session: PendingSession, provider = configuredProvider()): void {
+  const cfg = loadConfig(provider)
   const now = Date.now()
   const active = cfg.pendingSessions.filter(
     (s) => s.sessionId !== session.sessionId && s.expiresAt > now,
   )
   active.unshift(session)
   cfg.pendingSessions = active.slice(0, 10)
-  saveConfig(cfg)
+  saveConfig(cfg, provider)
 }
 
-export function removePendingSession(sessionId: string): void {
-  const cfg = loadConfig()
+export function removePendingSession(sessionId: string, provider = configuredProvider()): void {
+  const cfg = loadConfig(provider)
   cfg.pendingSessions = cfg.pendingSessions.filter((s) => s.sessionId !== sessionId)
-  saveConfig(cfg)
+  saveConfig(cfg, provider)
 }
 
-export function upsertBoundConnection(conn: BoundConnection): void {
-  const cfg = loadConfig()
+export function upsertBoundConnection(conn: BoundConnection, provider = configuredProvider()): void {
+  const cfg = loadConfig(provider)
   cfg.connections = [conn]
-  saveConfig(cfg)
+  saveConfig(cfg, provider)
 }
 
-export function markConnectionReported(cardId: string, reportedAt = Date.now()): void {
-  const cfg = loadConfig()
+export function markConnectionReported(cardId: string, reportedAt = Date.now(), provider = configuredProvider()): void {
+  const cfg = loadConfig(provider)
   const target = cfg.connections.find((c) => c.cardId === cardId)
   if (target) {
     target.lastReportedAt = reportedAt
-    saveConfig(cfg)
+    saveConfig(cfg, provider)
   }
 }

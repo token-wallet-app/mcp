@@ -1,11 +1,6 @@
-import { createRequire } from 'node:module'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import QRCode from 'qrcode'
 import { z } from 'zod'
-
-const require = createRequire(import.meta.url)
-const pkg = require('../package.json') as { version?: string }
-const SERVER_VERSION = pkg.version || '1.0.1'
 
 import {
   apiCreateMcpSession,
@@ -15,16 +10,20 @@ import {
 } from './api.js'
 import { collectQuotaForBrand } from './collectors/index.js'
 import {
-  configuredProvider,
+  explicitProvider,
   getApiBaseUrl,
   loadConfig,
   markConnectionReported,
+  providerForClient,
+  providerIds,
   removePendingSession,
   savePendingSession,
   upsertBoundConnection,
   type BoundConnection,
   type PendingSession,
+  type ProviderId,
 } from './config.js'
+import { checkForUpdates, describeUpdate, packageVersion, updatePrompt } from './update.js'
 
 const sourceHelp: Record<string, string> = {
   claude: '登录本机 Claude Code，或设置 Claude statusLine 采集器并完成一个回合。',
@@ -49,8 +48,8 @@ const meterSchema = z.object({
 
 const activePollTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
-async function tryPollPendingSession(session: PendingSession): Promise<BoundConnection | null> {
-  const baseUrl = getApiBaseUrl()
+async function tryPollPendingSession(session: PendingSession, provider: ProviderId): Promise<BoundConnection | null> {
+  const baseUrl = getApiBaseUrl(provider)
   try {
     const res = await apiPollMcpSession(baseUrl, session.sessionId, session.pollToken)
     if (res.status === 'authorized' && res.writeToken && res.cardId && res.nodeId) {
@@ -63,13 +62,13 @@ async function tryPollPendingSession(session: PendingSession): Promise<BoundConn
         fingerprintSalt: res.fingerprintSalt,
         connectedAt: Date.now(),
       }
-      upsertBoundConnection(bound)
-      removePendingSession(session.sessionId)
+      upsertBoundConnection(bound, provider)
+      removePendingSession(session.sessionId, provider)
       stopBackgroundPoll(session.sessionId)
       return bound
     }
     if (res.status === 'expired') {
-      removePendingSession(session.sessionId)
+      removePendingSession(session.sessionId, provider)
       stopBackgroundPoll(session.sessionId)
     }
   } catch {
@@ -86,17 +85,17 @@ function stopBackgroundPoll(sessionId: string) {
   }
 }
 
-function startBackgroundPoll(session: PendingSession) {
+function startBackgroundPoll(session: PendingSession, provider: ProviderId) {
   stopBackgroundPoll(session.sessionId)
   const schedule = (attempt: number) => {
     const delay = attempt < 3 ? 3_000 : attempt < 6 ? 6_000 : 15_000
     const timer = setTimeout(async () => {
       if (Date.now() >= session.expiresAt) {
-        removePendingSession(session.sessionId)
+        removePendingSession(session.sessionId, provider)
         stopBackgroundPoll(session.sessionId)
         return
       }
-      await tryPollPendingSession(session)
+      await tryPollPendingSession(session, provider)
       if (activePollTimers.get(session.sessionId) === timer) schedule(attempt + 1)
     }, Math.min(delay, Math.max(0, session.expiresAt - Date.now())))
     timer.unref()
@@ -105,22 +104,58 @@ function startBackgroundPoll(session: PendingSession) {
   schedule(0)
 }
 
-async function syncAllPendingSessions(): Promise<BoundConnection[]> {
-  const cfg = loadConfig()
+async function syncAllPendingSessions(provider: ProviderId): Promise<BoundConnection[]> {
+  const cfg = loadConfig(provider)
   const newlyBound: BoundConnection[] = []
   for (const session of cfg.pendingSessions) {
-    const bound = await tryPollPendingSession(session)
+    const bound = await tryPollPendingSession(session, provider)
     if (bound) newlyBound.push(bound)
   }
   return newlyBound
 }
 
-export function createTokenWalletMcpServer(): McpServer {
-  const provider = configuredProvider()
+export function createTokenWalletMcpServer(onProviderReady?: (provider: ProviderId) => void): McpServer {
+  const configured = explicitProvider()
+  let selected: ProviderId | undefined
   const server = new McpServer({
     name: 'tokenwallet-mcp',
-    version: SERVER_VERSION,
+    version: packageVersion,
+  }, { capabilities: { logging: {} } })
+  const providerInput = (configured ? z.literal(configured) : z.enum(providerIds)).optional()
+    .describe('Provider for this instance. Required only when the client cannot be identified automatically.')
+  const getProvider = (requested?: ProviderId) => {
+    const provider = selected ?? configured ?? providerForClient(server.server.getClientVersion()?.name) ?? requested
+    if (!provider) throw new Error('请在工具参数中指定 provider，或在 MCP 配置中指定 --provider。')
+    if (requested && requested !== provider) throw new Error(`当前 MCP 已使用 ${provider}，请确认 provider。`)
+    if (!selected) {
+      selected = provider
+      onProviderReady?.(provider)
+    }
+    return provider
+  }
+  server.server.oninitialized = () => {
+    if (configured || providerForClient(server.server.getClientVersion()?.name)) getProvider()
+    void checkForUpdates().then((status) => {
+      if (status.updateAvailable) {
+        return server.sendLoggingMessage({ level: 'notice', logger: 'tokenwallet-mcp', data: describeUpdate(status) })
+      }
+    }).catch(() => {})
+  }
+
+  server.registerTool('check_tokenwallet_updates', {
+    title: 'Check for TokenWallet MCP updates',
+    description: 'Compare the running version with the latest stable npm release. Use when asked to check, upgrade, or update TokenWallet MCP.',
+    inputSchema: {},
+    annotations: { readOnlyHint: true },
+  }, async () => {
+    const status = await checkForUpdates(true)
+    return { content: [{ type: 'text', text: describeUpdate(status) }], structuredContent: { ...status } }
   })
+
+  server.registerPrompt('update_tokenwallet', {
+    title: 'Update TokenWallet MCP',
+    description: 'Upgrade the existing TokenWallet MCP without pinning a version, preserving provider and connection settings.',
+  }, () => ({ messages: [{ role: 'user', content: { type: 'text', text: updatePrompt } }] }))
 
   server.registerTool(
     'connect_tokenwallet',
@@ -129,7 +164,7 @@ export function createTokenWalletMcpServer(): McpServer {
       description:
         'Generate a QR code and pairing link so the user can scan with the TokenWallet mobile app to bind this AI client and sync token quotas.',
       inputSchema: {
-        provider: z.literal(provider).optional().describe('Provider configured for this installation'),
+        provider: providerInput,
         displayName: z.string().optional().describe('Optional card display name'),
         nodeLabel: z.string().optional().describe('Friendly name for this client/machine, e.g. "MacBook ChatGPT"'),
         source: z.string().optional().describe('Client source identifier, e.g. "chatgpt", "codex", "claude-code", "gemini-cli"'),
@@ -139,7 +174,9 @@ export function createTokenWalletMcpServer(): McpServer {
       },
     },
     async (args) => {
-      const baseUrl = getApiBaseUrl()
+      const provider = getProvider(args.provider)
+      const updateCheck = checkForUpdates()
+      const baseUrl = getApiBaseUrl(provider)
       const requiresCollector = provider === 'claude' || provider === 'gemini' || provider === 'muse-code' || provider === 'xai'
       const localQuota = requiresCollector || !args.meters?.length ? await collectQuotaForBrand(provider) : null
       if (requiresCollector && !localQuota?.meters.length) {
@@ -167,8 +204,8 @@ export function createTokenWalletMcpServer(): McpServer {
         expiresAt: created.expiresAt,
         createdAt: Date.now(),
       }
-      savePendingSession(pending)
-      startBackgroundPoll(pending)
+      savePendingSession(pending, provider)
+      startBackgroundPoll(pending, provider)
 
       const qrDataUrl = await QRCode.toDataURL(created.qrPayload, {
         width: 320,
@@ -179,6 +216,7 @@ export function createTokenWalletMcpServer(): McpServer {
       const expiresInMin = Math.max(1, Math.round((created.expiresAt - Date.now()) / 60_000))
       const cardLabel = provider === 'other' ? '自定义卡片' : created.displayName
 
+      const update = await updateCheck
       const summary = [
         `请打开 TokenWallet App，进入「添加卡片 → ${cardLabel}」，点击「扫描二维码」扫描下方二维码即可完成连接（有效期约 ${expiresInMin} 分钟）：`,
         '',
@@ -194,6 +232,7 @@ export function createTokenWalletMcpServer(): McpServer {
           ? sourceHelp[provider] ?? '等待首次额度上报。'
           : '',
         '扫码后本 MCP 会自动完成配对并保存只写上报凭证；也可以调用 `check_connection_status` 立即确认绑定状态。',
+        ...(update.updateAvailable ? ['', describeUpdate(update)] : []),
       ].join('\n')
 
       return {
@@ -218,21 +257,23 @@ export function createTokenWalletMcpServer(): McpServer {
       title: 'Check TokenWallet Connection Status',
       description: 'Poll pending QR pairing sessions and report currently connected TokenWallet cards.',
       inputSchema: {
+        provider: providerInput,
         sessionId: z.string().optional().describe('Optional specific pending sessionId to poll'),
       },
     },
-    async ({ sessionId }) => {
-      const cfg = loadConfig()
+    async ({ sessionId, provider: requested }) => {
+      const provider = getProvider(requested)
+      const cfg = loadConfig(provider)
       const targets = sessionId
         ? cfg.pendingSessions.filter((s) => s.sessionId === sessionId)
         : cfg.pendingSessions
       const newlyBound: BoundConnection[] = []
       for (const s of targets) {
-        const bound = await tryPollPendingSession(s)
+        const bound = await tryPollPendingSession(s, provider)
         if (bound) newlyBound.push(bound)
       }
 
-      const updated = loadConfig()
+      const updated = loadConfig(provider)
       const lines: string[] = []
       if (newlyBound.length > 0) {
         lines.push(`新完成绑定 ${newlyBound.length} 张卡片：`)
@@ -264,15 +305,16 @@ export function createTokenWalletMcpServer(): McpServer {
       description: 'Push real-time remaining token quota or balance meters to a bound TokenWallet card.',
       inputSchema: {
         cardId: z.string().optional().describe('Target cardId; may be omitted when exactly one card matches'),
-        provider: z.literal(provider).optional(),
+        provider: providerInput,
         plan: z.string().optional().describe('Optional updated plan name, e.g. "Plus", "Pro"'),
         accountHint: z.string().optional().describe('Optional masked account hint'),
         meters: z.array(meterSchema).min(1).describe('One or more quota meters to report'),
       },
     },
     async (args) => {
-      await syncAllPendingSessions()
-      const cfg = loadConfig()
+      const provider = getProvider(args.provider)
+      await syncAllPendingSessions(provider)
+      const cfg = loadConfig(provider)
       const matches = cfg.connections.filter((c) => (!args.cardId || args.cardId === c.cardId) && provider === c.brand)
       const conn = matches.length === 1 ? matches[0] : undefined
 
@@ -288,7 +330,7 @@ export function createTokenWalletMcpServer(): McpServer {
         }
       }
 
-      const baseUrl = getApiBaseUrl()
+      const baseUrl = getApiBaseUrl(provider)
       const now = Date.now()
       const res = await apiSubmitReport(baseUrl, conn.writeToken, {
         plan: args.plan,
@@ -299,7 +341,7 @@ export function createTokenWalletMcpServer(): McpServer {
           observedAt: now,
         })),
       })
-      markConnectionReported(conn.cardId, now)
+      markConnectionReported(conn.cardId, now, provider)
 
       return {
         content: [
@@ -319,14 +361,15 @@ export function createTokenWalletMcpServer(): McpServer {
       description:
         'Collect real-time remaining quotas from locally installed AI clients (Codex CLI, Claude Code, Gemini CLI, Muse Code, xAI) and push updates to bound TokenWallet cards.',
       inputSchema: {
-        provider: z.literal(provider).optional(),
+        provider: providerInput,
         cardId: z.string().optional().describe('Optional specific bound cardId'),
       },
     },
-    async ({ cardId }) => {
-      await syncAllPendingSessions()
-      const cfg = loadConfig()
-      const baseUrl = getApiBaseUrl()
+    async ({ cardId, provider: requested }) => {
+      const provider = getProvider(requested)
+      await syncAllPendingSessions(provider)
+      const cfg = loadConfig(provider)
+      const baseUrl = getApiBaseUrl(provider)
       const conn = cfg.connections.find(c => c.brand === provider && (!cardId || c.cardId === cardId))
       if (!conn) return { isError: true, content: [{ type: 'text', text: '当前实例没有匹配的绑定。' }] }
       const snapshot = await collectQuotaForBrand(provider)
@@ -335,7 +378,7 @@ export function createTokenWalletMcpServer(): McpServer {
         plan: snapshot.plan, accountHint: snapshot.accountHint,
         observedAt: snapshot.observedAt, meters: snapshot.meters,
       })
-      markConnectionReported(conn.cardId, Date.now())
+      markConnectionReported(conn.cardId, Date.now(), provider)
       return { content: [{ type: 'text', text: '额度已同步至钱包。' }] }
     },
   )
@@ -345,17 +388,18 @@ export function createTokenWalletMcpServer(): McpServer {
     {
       title: 'List Connected TokenWallet Cards',
       description: 'List all locally bound TokenWallet cards and verify their node connectivity.',
-      inputSchema: {},
+      inputSchema: { provider: providerInput },
     },
-    async () => {
-      await syncAllPendingSessions()
-      const cfg = loadConfig()
+    async ({ provider: requested }) => {
+      const provider = getProvider(requested)
+      await syncAllPendingSessions(provider)
+      const cfg = loadConfig(provider)
       if (cfg.connections.length === 0) {
         return {
           content: [{ type: 'text', text: '当前没有已绑定的 TokenWallet 卡片。可调用 `connect_tokenwallet` 开始绑定。' }],
         }
       }
-      const baseUrl = getApiBaseUrl()
+      const baseUrl = getApiBaseUrl(provider)
       const lines: string[] = [`API 地址：${baseUrl}`, `已绑定卡片 (${cfg.connections.length})：`]
       for (const conn of cfg.connections) {
         let status = 'online'

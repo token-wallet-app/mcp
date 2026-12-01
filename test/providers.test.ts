@@ -10,6 +10,76 @@ const { collectQuotaForBrand } = await import('../src/collectors/index.js')
 const { captureStatusQuota } = await import('../src/collectors/status-quota.js')
 after(() => fs.rmSync(dir, { recursive: true, force: true }))
 
+test('legacy Codex launch reuses its existing binding and advertises the update prompt', async t => {
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js')
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js')
+  const { createTokenWalletMcpServer } = await import('../src/server.js')
+  const { packageVersion } = await import('../src/update.js')
+  delete process.env.TOKENWALLET_PROVIDER
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ connections: [
+    { brand: 'openai', provider: 'ChatGPT', cardId: 'legacy-card', nodeId: 'legacy-node',
+      writeToken: 'legacy-token', connectedAt: 1 },
+    { brand: 'gemini', provider: 'Gemini', cardId: 'other-card', nodeId: 'other-node',
+      writeToken: 'other-token', connectedAt: 1 },
+  ] }))
+  let checks = 0
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === 'https://registry.npmjs.org/tokenwallet-mcp/latest') {
+      assert.equal(new Headers(init.headers).get('authorization'), null)
+      checks++
+      return Response.json({ version: '9.10.0' })
+    }
+    assert.equal(new Headers(init.headers).get('authorization'), 'Bearer legacy-token')
+    return Response.json({ ok: true })
+  })
+  const ready: string[] = []
+  const server = createTokenWalletMcpServer(provider => { ready.push(provider) })
+  const client = new Client({ name: 'codex-mcp-client', version: '1' })
+  const [local, remote] = InMemoryTransport.createLinkedPair()
+  await server.connect(remote)
+  await client.connect(local)
+  try {
+    assert.deepEqual(ready, ['openai'])
+    assert.equal(checks, 1)
+    const info = await client.callTool({ name: 'list_connections', arguments: {} })
+    assert.ok(!info.isError)
+    assert.match(JSON.stringify(info), /legacy-card/)
+    assert.doesNotMatch(JSON.stringify(info), /other-card|legacy-token/)
+    const update = await client.callTool({ name: 'check_tokenwallet_updates', arguments: {} })
+    assert.deepEqual(update.structuredContent, {
+      installedVersion: packageVersion, latestVersion: '9.10.0', updateAvailable: true,
+    })
+    const prompt = await client.getPrompt({ name: 'update_tokenwallet' })
+    assert.match(JSON.stringify(prompt), /npx -y --prefer-online tokenwallet-mcp@latest/)
+  } finally {
+    await client.close()
+    await server.close()
+    fs.rmSync(path.join(dir, 'config.json'), { force: true })
+  }
+})
+
+test('npm version checks share a lookup, refresh on demand and tolerate registry failure', async t => {
+  const { createUpdateChecker } = await import('../src/update.js')
+  const check = createUpdateChecker('1.9.0')
+  let checks = 0
+  t.mock.method(globalThis, 'fetch', async () => {
+    checks++
+    if (checks > 1) throw new Error('registry unavailable')
+    return Response.json({ version: '1.10.0' })
+  })
+  const concurrent = check()
+  assert.equal(check(), concurrent)
+  assert.deepEqual(await concurrent, {
+    installedVersion: '1.9.0', latestVersion: '1.10.0', updateAvailable: true,
+  })
+  assert.equal((await check()).updateAvailable, true)
+  assert.equal(checks, 1)
+  assert.deepEqual(await check(true), {
+    installedVersion: '1.9.0', latestVersion: null, updateAvailable: false,
+  })
+  assert.equal(checks, 2)
+})
+
 test('Gemini MCP sees only its own binding and returns a receipt without meter values', async t => {
   const { Client } = await import('@modelcontextprotocol/sdk/client/index.js')
   const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js')

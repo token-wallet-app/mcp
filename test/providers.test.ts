@@ -190,12 +190,30 @@ test('Custom card pairing directs users to the custom card and accepts externall
   await server.connect(remote)
   await client.connect(local)
   try {
+    assert.match(client.getInstructions() ?? '', /帮我连接TokenWallet/)
+    const prompt = await client.getPrompt({ name: 'connect_tokenwallet' })
+    assert.match(JSON.stringify(prompt), /call connect_tokenwallet.*scannable QR image.*HTTPS pairing page.*8-character pairing code/)
     const pairing = await client.callTool({
       name: 'connect_tokenwallet', arguments: { displayName: 'Local Agent' },
     })
     assert.ok(!pairing.isError)
     assert.match(JSON.stringify(pairing), /添加卡片 → 自定义卡片/)
     assert.match(JSON.stringify(pairing), /report_quota/)
+    const pairingUrl = 'https://example.invalid/connect?provider=other&code=ABCDEFGH'
+    const qrImageUrl = 'https://example.invalid/connect/qr?provider=other&code=ABCDEFGH'
+    assert.deepEqual(pairing.structuredContent, {
+      pairingCode: 'ABCDEFGH', pairingUrl, qrImageUrl, expiresAt,
+      deepLink: 'tokenwallet://edit?provider=other&code=ABCDEFGH',
+    })
+    const content = pairing.content as Array<{ type: string; data?: string; text?: string; mimeType?: string }>
+    const image = content.find(item => item.type === 'image')
+    assert.equal(image?.mimeType, 'image/png')
+    assert.equal(Buffer.from(image?.data ?? '', 'base64').subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
+    const reply = content.find(item => item.type === 'text')?.text ?? ''
+    assert.ok(reply.includes(`![TokenWallet 配对二维码](${qrImageUrl})`))
+    assert.ok(reply.includes(`[打开 TokenWallet 配对页面](${pairingUrl})`))
+    assert.match(reply, /配对码：ABCDEFGH/)
+    assert.doesNotMatch(JSON.stringify(pairing), /poll-token/)
 
     const localSync = await client.callTool({ name: 'sync_local_quotas', arguments: {} })
     assert.equal(localSync.isError, true)

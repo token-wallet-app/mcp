@@ -33,6 +33,12 @@ const sourceHelp: Record<string, string> = {
   other: '自定义卡片由客户端从额度来源读取余量，再调用 report_quota 上报。可在客户端配置定时任务或用量事件来触发。',
 }
 
+const pairingInstructions = [
+  'When the user asks to connect or pair TokenWallet, including “帮我连接TokenWallet” or “连接词元钱包”, call connect_tokenwallet immediately using the configured provider. Ask for the provider only if it cannot be resolved.',
+  'After a successful call, show all three in the same reply: a visible scannable QR image, the clickable HTTPS pairing page, and the 8-character pairing code. Display the returned PNG or use the provided Markdown image URL. If the client cannot render images, keep the pairing page link and code visible and tell the user that the page shows the QR code directly below the code.',
+  'Ask the user to scan the QR code in TokenWallet or enter the code manually. Use only the actual values returned by the tool. If the tool returns an error, show its recovery steps.',
+].join(' ')
+
 const meterSchema = z.object({
   meterKey: z.string().min(1).describe('Unique meter key, e.g. "5h", "7d", "balance:USD"'),
   product: z.string().optional().describe('Product identifier, e.g. "chatgpt", "codex", "claude-code"'),
@@ -120,7 +126,7 @@ export function createTokenWalletMcpServer(onProviderReady?: (provider: Provider
   const server = new McpServer({
     name: 'tokenwallet-mcp',
     version: packageVersion,
-  }, { capabilities: { logging: {} } })
+  }, { capabilities: { logging: {} }, instructions: pairingInstructions })
   const providerInput = (configured ? z.literal(configured) : z.enum(providerIds)).optional()
     .describe('Provider for this instance. Required only when the client cannot be identified automatically.')
   const getProvider = (requested?: ProviderId) => {
@@ -157,12 +163,25 @@ export function createTokenWalletMcpServer(onProviderReady?: (provider: Provider
     description: 'Upgrade the existing TokenWallet MCP without pinning a version, preserving provider and connection settings.',
   }, () => ({ messages: [{ role: 'user', content: { type: 'text', text: updatePrompt } }] }))
 
+  server.registerPrompt('connect_tokenwallet', {
+    title: 'Connect TokenWallet / 连接词元钱包',
+    description: 'Create a pairing session and show its QR code, clickable pairing page, and 8-character code.',
+  }, () => ({
+    messages: [{ role: 'user', content: { type: 'text', text: pairingInstructions } }],
+  }))
+
   server.registerTool(
     'connect_tokenwallet',
     {
       title: 'Connect to TokenWallet App',
-      description:
-        'Generate a QR code and pairing link so the user can scan with the TokenWallet mobile app to bind this AI client and sync token quotas.',
+      description: pairingInstructions,
+      outputSchema: {
+        pairingCode: z.string(),
+        pairingUrl: z.string().url(),
+        qrImageUrl: z.string().url(),
+        deepLink: z.string().url(),
+        expiresAt: z.number(),
+      },
       inputSchema: {
         provider: providerInput,
         displayName: z.string().optional().describe('Optional card display name'),
@@ -209,33 +228,38 @@ export function createTokenWalletMcpServer(onProviderReady?: (provider: Provider
 
       const qrDataUrl = await QRCode.toDataURL(created.qrPayload, {
         width: 320,
-        margin: 2,
+        margin: 4,
       })
       const base64Png = qrDataUrl.replace(/^data:image\/png;base64,/, '')
-      const asciiQr = await QRCode.toString(created.qrPayload, { type: 'utf8' })
+      const qrImage = new URL('/connect/qr', created.webLink)
+      qrImage.search = new URLSearchParams({ provider: created.provider, code: created.code }).toString()
+      const qrImageUrl = qrImage.href
       const expiresInMin = Math.max(1, Math.round((created.expiresAt - Date.now()) / 60_000))
       const cardLabel = provider === 'other' ? '自定义卡片' : created.displayName
 
       const update = await updateCheck
       const summary = [
-        `请打开 TokenWallet App，进入「添加卡片 → ${cardLabel}」，点击「扫描二维码」扫描下方二维码即可完成连接（有效期约 ${expiresInMin} 分钟）：`,
+        `请在 TokenWallet App 中打开「添加卡片 → ${cardLabel} → 扫描二维码」，或手动输入配对码。有效期约 ${expiresInMin} 分钟。`,
         '',
-        `连接码：${created.code}`,
-        `手机直达链接：${created.deepLink}`,
-        `网页跳转链接：${created.webLink}`,
-        '',
-        '```',
-        asciiQr.trimEnd(),
-        '```',
+        `![TokenWallet 配对二维码](${qrImageUrl})`,
+        `[打开 TokenWallet 配对页面](${created.webLink})`,
+        `配对码：${created.code}`,
         '',
         provider === 'other' || (!localQuota && !args.meters?.length)
           ? sourceHelp[provider] ?? '等待首次额度上报。'
           : '',
-        '扫码后本 MCP 会自动完成配对并保存只写上报凭证；也可以调用 `check_connection_status` 立即确认绑定状态。',
+        '配对页面在配对码下方也会显示二维码。扫码或输入配对码后，可调用 `check_connection_status` 确认连接。',
         ...(update.updateAvailable ? ['', describeUpdate(update)] : []),
       ].join('\n')
 
       return {
+        structuredContent: {
+          pairingCode: created.code,
+          pairingUrl: created.webLink,
+          qrImageUrl,
+          deepLink: created.deepLink,
+          expiresAt: created.expiresAt,
+        },
         content: [
           {
             type: 'image',

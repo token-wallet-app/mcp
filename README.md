@@ -52,7 +52,7 @@ Add to your user or workspace `.vscode/mcp.json`:
 ## Quick Start
 
 1. After installation, start a conversation in your AI client and say:  
-   **"Connect to TokenWallet"**
+   **"Connect to TokenWallet"**. The reply includes a scannable QR code, a clickable pairing page, and an 8-character pairing code. If your client cannot display images, open the pairing page to see the QR code beneath the code. Clients with MCP prompt support can also use `connect_tokenwallet`.
 2. Open the **TokenWallet** app on your phone, tap **+** → select the platform → **Scan QR Code** (or enter the 8-character pairing code manually).
 3. After pairing, view your quota in TokenWallet.
 
@@ -114,7 +114,7 @@ claude mcp add tokenwallet -- npx -y --prefer-online tokenwallet-mcp@latest --pr
 ### 快速开始
 
 1. 安装完成后，在 AI 客户端对话中输入：  
-   **「帮我连接 TokenWallet」**
+   **「帮我连接 TokenWallet」**。回复会显示二维码、可点击的配对链接和 8 位配对码。客户端如果无法显示图片，打开配对链接即可在配对码下方看到二维码。支持 MCP 提示词的客户端也可以使用 `connect_tokenwallet`。
 2. 打开手机上的 **词元钱包（TokenWallet）** App，点击右上角 **+** → 选择对应平台 → **扫描二维码**（若无法扫码可手动输入 8 位配对码）。
 3. 配对完成后，在词元钱包中查看额度。
 

@@ -116,13 +116,33 @@ claude mcp add tokenwallet -- npx -y tokenwallet-mcp --provider claude
 
 ### 发布 npm 新版本
 
-首次使用时，在 npm 上打开 `tokenwallet-mcp` 的包设置，添加 GitHub Actions Trusted Publisher。组织填 `token-wallet-app`，仓库填 `mcp`，Workflow filename 填 `publish.yml`，Environment 留空，并允许 `npm publish`。
+#### 首次配置
 
-以后在 `main` 上确认发布内容已提交，从仓库根目录运行以下命令发布下一个补丁版本：
+在 [npm 包设置](https://www.npmjs.com/package/tokenwallet-mcp/access) 的 **Trusted Publisher** 中选择 **GitHub Actions**，填写下表并保存。 [npm 配置文档](https://docs.npmjs.com/trusted-publishers/#for-github-actions)
+
+| 字段 | 值 |
+| --- | --- |
+| Organization or user | `token-wallet-app` |
+| Repository | `mcp` |
+| Workflow filename | `publish.yml` |
+| Environment | 留空 |
+| Allowed actions | 勾选 `npm publish` |
+
+#### 每次发版
+
+确认工作区里的发布内容已经提交。在 MCP 仓库根目录执行以下命令。这个例子将 `1.0.1` 升到 `1.0.2`。
 
 ```bash
+git switch main
+git pull --ff-only origin main
 npm version patch
-git push origin main --follow-tags
+git push --atomic origin main v1.0.2
 ```
 
-版本标签会触发 GitHub Actions。流水线检查标签与包版本是否一致，运行类型检查和测试，然后通过 npm Trusted Publishing 发布。普通代码推送不会触发发版。
+`npm version patch` 会更新 `package.json` 和 `package-lock.json`，并创建版本提交和标签。以后发版时，把最后一条命令里的 `v1.0.2` 换成 `npm version` 输出的标签。
+
+标签推送后，在 GitHub 的 **Actions → Publish to npm** 查看结果。流水线会核对标签、运行类型检查和测试，再构建并发布。成功后执行以下命令，确认输出为刚发布的版本号：
+
+```bash
+npm view tokenwallet-mcp@latest version
+```

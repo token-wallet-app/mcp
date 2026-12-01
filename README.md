@@ -113,3 +113,16 @@ claude mcp add tokenwallet -- npx -y tokenwallet-mcp --provider claude
    **「帮我连接 TokenWallet」**
 2. 打开手机上的 **词元钱包（TokenWallet）** App，点击右上角 **+** → 选择对应平台 → **扫描二维码**（若无法扫码可手动输入 8 位配对码）。
 3. 配对完成后，在词元钱包中查看额度。
+
+### 发布 npm 新版本
+
+首次使用时，在 npm 上打开 `tokenwallet-mcp` 的包设置，添加 GitHub Actions Trusted Publisher。组织填 `token-wallet-app`，仓库填 `mcp`，Workflow filename 填 `publish.yml`，Environment 留空，并允许 `npm publish`。
+
+以后在 `main` 上确认发布内容已提交，从仓库根目录运行以下命令发布下一个补丁版本：
+
+```bash
+npm version patch
+git push origin main --follow-tags
+```
+
+版本标签会触发 GitHub Actions。流水线检查标签与包版本是否一致，运行类型检查和测试，然后通过 npm Trusted Publishing 发布。普通代码推送不会触发发版。

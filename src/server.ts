@@ -47,7 +47,7 @@ const meterSchema = z.object({
   resetsAt: z.number().optional().describe('Reset timestamp in epoch milliseconds'),
 })
 
-const activePollTimers = new Map<string, ReturnType<typeof setInterval>>()
+const activePollTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
 async function tryPollPendingSession(session: PendingSession): Promise<BoundConnection | null> {
   const baseUrl = getApiBaseUrl()
@@ -81,23 +81,28 @@ async function tryPollPendingSession(session: PendingSession): Promise<BoundConn
 function stopBackgroundPoll(sessionId: string) {
   const timer = activePollTimers.get(sessionId)
   if (timer) {
-    clearInterval(timer)
+    clearTimeout(timer)
     activePollTimers.delete(sessionId)
   }
 }
 
 function startBackgroundPoll(session: PendingSession) {
   stopBackgroundPoll(session.sessionId)
-  const timer = setInterval(() => {
-    if (Date.now() > session.expiresAt) {
-      removePendingSession(session.sessionId)
-      stopBackgroundPoll(session.sessionId)
-      return
-    }
-    void tryPollPendingSession(session)
-  }, 3000)
-  timer.unref()
-  activePollTimers.set(session.sessionId, timer)
+  const schedule = (attempt: number) => {
+    const delay = attempt < 3 ? 3_000 : attempt < 6 ? 6_000 : 15_000
+    const timer = setTimeout(async () => {
+      if (Date.now() >= session.expiresAt) {
+        removePendingSession(session.sessionId)
+        stopBackgroundPoll(session.sessionId)
+        return
+      }
+      await tryPollPendingSession(session)
+      if (activePollTimers.get(session.sessionId) === timer) schedule(attempt + 1)
+    }, Math.min(delay, Math.max(0, session.expiresAt - Date.now())))
+    timer.unref()
+    activePollTimers.set(session.sessionId, timer)
+  }
+  schedule(0)
 }
 
 async function syncAllPendingSessions(): Promise<BoundConnection[]> {

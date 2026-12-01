@@ -31,9 +31,16 @@ function startLocalAutoReporter() {
       const snap = await collectQuotaForBrand(configuredProvider())
       if (!snap?.meters.length) return
       const sig = JSON.stringify(
-        [snap.plan, snap.meters.map((m) => [m.meterKey, m.remaining, m.resetsAt ?? null])],
+        [
+          snap.plan, snap.accountHint,
+          [...snap.meters].sort((a, b) => a.meterKey.localeCompare(b.meterKey)).map((m) => [
+            m.meterKey, m.product, m.label, m.kind, m.window, m.modelGroup,
+            m.remaining, m.total, m.unit, m.resetsAt,
+          ]),
+        ],
       )
-      if (lastFingerprintByCard.get(conn.cardId) === sig) return
+      const connection = JSON.stringify([baseUrl, conn.nodeId, conn.cardId])
+      if (lastFingerprintByCard.get(connection) === sig) return
       const result = await apiSubmitReport(baseUrl, conn.writeToken, {
         plan: snap.plan,
         accountHint: snap.accountHint,
@@ -42,16 +49,17 @@ function startLocalAutoReporter() {
       }).catch(() => null)
       if (!result) return
       markConnectionReported(conn.cardId, Date.now())
-      lastFingerprintByCard.set(conn.cardId, sig)
+      lastFingerprintByCard.clear()
+      lastFingerprintByCard.set(connection, sig)
     } catch {
       // Ignore transient network errors during background sync
     }
   }
-  void tick()
-  const timer = setInterval(() => {
-    void tick()
-  }, 60_000)
-  timer.unref()
+  const run = async () => {
+    await tick()
+    setTimeout(() => void run(), 60_000 + Math.floor(Math.random() * 3_000)).unref()
+  }
+  void run()
 }
 
 async function startStdio() {

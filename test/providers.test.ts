@@ -222,6 +222,7 @@ test('Custom card pairing directs users to the custom card and accepts externall
     const localSync = await client.callTool({ name: 'sync_local_quotas', arguments: {} })
     assert.equal(localSync.isError, true)
     assert.match(JSON.stringify(localSync), /report_quota/)
+    assert.match(JSON.stringify(localSync), /quota\.json/)
     assert.equal(reports, 0)
 
     const report = await client.callTool({
@@ -229,6 +230,14 @@ test('Custom card pairing directs users to the custom card and accepts externall
     })
     assert.ok(!report.isError)
     assert.equal(reports, 1)
+
+    fs.writeFileSync(path.join(dir, 'other', 'quota.json'), JSON.stringify({ observedAt: Date.now(), meters: [meter] }))
+    const source = await client.callTool({ name: 'check_quota_source', arguments: {} })
+    assert.equal(source.structuredContent?.status, 'ready')
+    assert.equal(source.structuredContent?.source, 'custom-local')
+    const collected = await client.callTool({ name: 'sync_local_quotas', arguments: {} })
+    assert.ok(!collected.isError)
+    assert.equal(reports, 2)
   } finally {
     await client.close()
     await server.close()
@@ -236,9 +245,38 @@ test('Custom card pairing directs users to the custom card and accepts externall
   }
 })
 
+test('custom profiles have independent bindings and can run a configured read-only collector', async () => {
+  const { loadConfig, providerConfigDir, upsertBoundConnection } = await import('../src/config.js')
+  process.argv.push('--profile', 'example-supplier')
+  try {
+    assert.deepEqual(loadConfig('other').connections, [])
+    const profile = providerConfigDir('other')
+    assert.equal(profile, path.join(dir, 'other', 'profiles', 'example-supplier'))
+    upsertBoundConnection({
+      brand: 'other', provider: 'Example Supplier', cardId: 'example-card', nodeId: 'example-node',
+      writeToken: 'example-token', connectedAt: Date.now(),
+    }, 'other')
+    assert.equal(loadConfig('other').connections[0].cardId, 'example-card')
+    fs.writeFileSync(path.join(profile, 'quota-source.json'), JSON.stringify({
+      command: process.execPath,
+      args: ['-e', 'console.log(JSON.stringify({meters:[{meterKey:"balance",label:"Balance",kind:"balance",remaining:0}]}))'],
+    }))
+    const snapshot = await collectQuotaForBrand('other')
+    assert.equal(snapshot?.meters[0].remaining, 0)
+    assert.ok(snapshot && snapshot.observedAt > 0)
+  } finally {
+    process.argv.splice(-2)
+  }
+  assert.equal(loadConfig('other').connections[0]?.cardId, 'custom-card')
+})
+
 test('Gemini CLI OAuth quota collector reads Pro and Flash buckets', async t => {
   process.env.GEMINI_OAUTH_TOKEN = 'ya29.fixture'
-  fs.rmSync(path.join(dir, 'gemini-quota.json'), { force: true })
+  const stale = Date.now() - 120_000
+  fs.writeFileSync(path.join(dir, 'gemini-quota.json'), JSON.stringify({
+    brand: 'gemini', source: 'gemini-statusline', observedAt: stale,
+    meters: [{ meterKey: 'pro', label: 'Gemini Pro', kind: 'percent', remaining: 100, observedAt: stale }],
+  }))
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     assert.equal(new Headers(init.headers).get('authorization'), 'Bearer ya29.fixture')
     if (url.endsWith(':loadCodeAssist')) {
@@ -266,6 +304,7 @@ test('Gemini CLI OAuth quota collector reads Pro and Flash buckets', async t => 
     )
   } finally {
     delete process.env.GEMINI_OAUTH_TOKEN
+    fs.unlinkSync(path.join(dir, 'gemini-quota.json'))
   }
 })
 
@@ -378,6 +417,7 @@ test('Antigravity MCP pairs and reports from the official status line quota payl
 
   let paired = false
   let reported = false
+  let setupCalls = 0
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (url.startsWith('https://registry.npmjs.org/')) return Response.json({ version: '1.0.4' })
     const body = JSON.parse(String(init.body))
@@ -402,21 +442,33 @@ test('Antigravity MCP pairs and reports from the official status line quota payl
     return Response.json({ ok: true })
   })
 
-  const server = createTokenWalletMcpServer()
+  const pathToCache = path.join(dir, 'antigravity-quota.json')
+  const antigravityCache = fs.readFileSync(pathToCache)
+  const server = createTokenWalletMcpServer(undefined, async () => {
+    setupCalls++
+    if (setupCalls === 1) return '请在已打开的 CLI 中确认 Google 登录。'
+    fs.writeFileSync(pathToCache, antigravityCache)
+  })
   const client = new Client({ name: 'antigravity-cli', version: '1' })
   const [local, remote] = InMemoryTransport.createLinkedPair()
   await server.connect(remote)
   await client.connect(local)
   try {
-    const pathToCache = path.join(dir, 'antigravity-quota.json')
-    const antigravityCache = fs.readFileSync(pathToCache)
     fs.unlinkSync(pathToCache)
     const missing = await client.callTool({ name: 'check_quota_source', arguments: {} })
     assert.equal(missing.structuredContent?.status, 'setup_required')
     assert.match(String(missing.structuredContent?.instructions), /tokenwallet-statusline antigravity/)
     assert.match(String(missing.structuredContent?.instructions), /\/usage/)
+    assert.equal(setupCalls, 0)
+    const needsLogin = await client.callTool({ name: 'connect_tokenwallet', arguments: {} })
+    assert.equal(needsLogin.isError, true)
+    assert.match(JSON.stringify(needsLogin.content), /确认 Google 登录/)
+    assert.equal(setupCalls, 1)
     assert.equal(paired, false)
-    fs.writeFileSync(pathToCache, antigravityCache)
+    const pair = await client.callTool({ name: 'connect_tokenwallet', arguments: {} })
+    assert.equal(pair.structuredContent?.pairingCode, 'AGY12345')
+    assert.equal(paired, true)
+    assert.equal(setupCalls, 2)
     const source = await client.callTool({ name: 'check_quota_source', arguments: {} })
     assert.equal(source.structuredContent?.provider, 'antigravity')
     assert.equal(source.structuredContent?.status, 'ready')
@@ -425,11 +477,56 @@ test('Antigravity MCP pairs and reports from the official status line quota payl
     const sync = await client.callTool({ name: 'sync_local_quotas', arguments: {} })
     assert.ok(!sync.isError, JSON.stringify(sync))
     assert.equal(reported, true)
-    const pair = await client.callTool({ name: 'connect_tokenwallet', arguments: {} })
-    assert.equal(pair.structuredContent?.pairingCode, 'AGY12345')
-    assert.equal(paired, true)
+    const readyPair = await client.callTool({ name: 'connect_tokenwallet', arguments: {} })
+    assert.equal(readyPair.structuredContent?.pairingCode, 'AGY12345')
+    assert.equal(setupCalls, 2)
   } finally {
     await client.close()
     await server.close()
   }
+})
+
+test('Antigravity setup adds a status line, preserves customization and remains safe to retry', async () => {
+  const { configureAntigravityStatusline } = await import('../src/antigravity-setup.js')
+  const settings = path.join(dir, 'agy-settings.json')
+  const overlay = path.join(dir, 'agy-setup-overlay.json')
+  fs.writeFileSync(settings, JSON.stringify({ theme: 'dark' }))
+  assert.equal(await configureAntigravityStatusline(settings, overlay), undefined)
+  const configured = fs.readFileSync(settings, 'utf8')
+  assert.equal(JSON.parse(configured).theme, 'dark')
+  assert.match(JSON.parse(configured).statusLine.command, /-e 0 -- tokenwallet-statusline antigravity$/)
+  assert.equal(await configureAntigravityStatusline(settings, overlay), undefined)
+  assert.equal(fs.readFileSync(settings, 'utf8'), configured)
+
+  const custom = JSON.stringify({ statusLine: { type: 'command', command: 'my-existing-statusline' } })
+  fs.writeFileSync(settings, custom)
+  assert.equal(await configureAntigravityStatusline(settings, overlay), overlay)
+  assert.equal(fs.readFileSync(settings, 'utf8'), custom)
+  assert.equal(JSON.parse(fs.readFileSync(overlay, 'utf8')).statusLine.command, JSON.parse(configured).statusLine.command)
+})
+
+test('Antigravity reads separate quota windows from the headless usage command', async () => {
+  const { captureAntigravityUsage } = await import('../src/collectors/antigravity.js')
+  assert.equal(captureAntigravityUsage({ status: 'SUCCESS', response: 'ordinary model output' }), null)
+  const reset = new Date(Date.now() + 60_000)
+  const snapshot = captureAntigravityUsage({
+    status: 'SUCCESS',
+    command: {
+      name: 'usage',
+      data: { groups: [
+        { buckets: [
+          { id: 'gemini-weekly', remaining_fraction: 0.7636, reset_time: reset.toISOString() },
+          { id: 'gemini-5h', remaining_fraction: 0.9401 },
+        ] },
+        { buckets: [
+          { id: '3p-weekly', remaining_fraction: 0 },
+          { id: '3p-5h', remaining_fraction: 1, disabled: true },
+        ] },
+      ] },
+    },
+  })
+  assert.equal(snapshot?.source, 'antigravity-cli')
+  assert.deepEqual(snapshot?.meters.map(meter => [meter.meterKey, meter.remaining, meter.resetsAt]), [
+    ['gemini-weekly', 76.36, reset.getTime()], ['gemini-5h', 94.01, undefined], ['3p-weekly', 0, undefined],
+  ])
 })

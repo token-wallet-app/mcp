@@ -4,7 +4,9 @@ import http from 'node:http'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 
+import { createAntigravitySetup } from './antigravity-setup.js'
 import { apiSubmitReport } from './api.js'
+import { refreshAntigravityQuota } from './collectors/antigravity.js'
 import { collectQuotaForBrand } from './collectors/index.js'
 import { explicitProvider, getApiBaseUrl, loadConfig, markConnectionReported, type ProviderId } from './config.js'
 import { createTokenWalletMcpServer } from './server.js'
@@ -28,7 +30,8 @@ function startLocalAutoReporter(provider: ProviderId) {
       if (cfg.connections.length === 0) return
       const baseUrl = getApiBaseUrl(provider)
       const [conn] = cfg.connections
-      const snap = await collectQuotaForBrand(provider)
+      const fresh = provider === 'antigravity' ? await refreshAntigravityQuota() : null
+      const snap = fresh ?? await collectQuotaForBrand(provider)
       if (!snap?.meters.length) return
       const sig = JSON.stringify(
         [
@@ -55,15 +58,18 @@ function startLocalAutoReporter(provider: ProviderId) {
       // Ignore transient network errors during background sync
     }
   }
+  let active: Promise<void> | undefined
+  const sync = () => active ??= tick().finally(() => { active = undefined })
   const run = async () => {
-    await tick()
+    await sync()
     setTimeout(() => void run(), 60_000 + Math.floor(Math.random() * 3_000)).unref()
   }
   void run()
+  return () => { void (active ? active.then(sync) : sync()) }
 }
 
 async function startStdio() {
-  const server = createTokenWalletMcpServer(startLocalAutoReporter)
+  const server = createTokenWalletMcpServer(startLocalAutoReporter, createAntigravitySetup(), refreshAntigravityQuota)
   const transport = new StdioServerTransport()
   await server.connect(transport)
   console.error(`[tokenwallet-mcp] stdio ready (API: ${getApiBaseUrl()})`)

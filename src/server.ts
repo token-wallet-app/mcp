@@ -8,7 +8,8 @@ import {
   apiPollMcpSession,
   apiSubmitReport,
 } from './api.js'
-import { collectQuotaForBrand } from './collectors/index.js'
+import { collectQuotaForBrand, type QuotaSnapshot } from './collectors/index.js'
+import { customQuotaInstructions, isCustomQuotaProvider } from './collectors/custom.js'
 import {
   explicitProvider,
   getApiBaseUrl,
@@ -23,83 +24,65 @@ import {
   type PendingSession,
   type ProviderId,
 } from './config.js'
+import { meterSchema } from './quota-schema.js'
 import { checkForUpdates, describeUpdate, packageVersion, updatePrompt } from './update.js'
 
 type QuotaSourceGuide = {
-  method: 'local' | 'external'
   instructions: string
   requiresInitialQuota?: boolean
 }
 
-const quotaSources: Record<ProviderId, QuotaSourceGuide> = {
+const quotaSources: Record<Exclude<ProviderId, 'deepseek' | 'openrouter' | 'other'>, QuotaSourceGuide> = {
   openai: {
-    method: 'local',
     instructions: '在同一台电脑登录 Codex 并完成一次对话，MCP 会读取本机 Codex 会话记录里的额度。',
   },
   claude: {
-    method: 'local', requiresInitialQuota: true,
-    instructions: '登录本机 Claude Code，或设置 Claude statusLine 采集器并完成一个回合。',
+    requiresInitialQuota: true,
+    instructions: [
+      '登录本机 Claude Code 后重试。如果仍读不到额度，可用 npm install -g tokenwallet-mcp@latest 安装采集器。',
+      '在 Claude Code 的 /statusline 中配置 tokenwallet-statusline claude，并在会话中完成一次对话。',
+      '官方状态栏说明：https://code.claude.com/docs/en/statusline',
+    ].join('\n'),
   },
   gemini: {
-    method: 'local', requiresInitialQuota: true,
-    instructions: '在本机登录仍支持账户额度查询的 Gemini CLI，或配置 Gemini CLI statusLine。个人 Google AI 套餐如已迁移到 Antigravity，请使用独立的 antigravity 配对。',
+    requiresInitialQuota: true,
+    instructions: '在本机 Gemini CLI 中使用有 Gemini Code Assist 额度的 Google 账号登录，再重试。个人 Google AI 套餐如已迁移到 Antigravity，请在 Antigravity 中使用独立的 antigravity 配对。',
   },
   antigravity: {
-    method: 'local', requiresInitialQuota: true,
+    requiresInitialQuota: true,
     instructions: [
-      'Antigravity IDE 或 App 对话框可以发起配对。额度由同一台电脑上的官方 Antigravity CLI（agy）提供。',
-      '1. 在 Antigravity 的 MCP 配置中用 --provider antigravity 启动 TokenWallet。',
-      '2. 用同一个 Google 账号登录 agy。在官方 CLI 的 /statusline 中设置 tokenwallet-statusline antigravity。该命令随 TokenWallet MCP 的 npm 包安装。',
-      '3. 在 agy 对话中运行 /usage 刷新额度，随后再次调用 connect_tokenwallet 或 sync_local_quotas。',
+      '在 Antigravity 对话中说「帮我连接 TokenWallet」，让本机 MCP 通过官方 Antigravity CLI（agy）读取额度。',
+      '如果 MCP 无法在本机运行安装或打开终端，请在同一台电脑安装 agy，用同一 Google 账号登录，在 /statusline 中设置 tokenwallet-statusline antigravity，再打开 /usage。',
       '状态栏配置说明：https://antigravity.google/docs/cli/statusline/',
     ].join('\n'),
   },
   'muse-code': {
-    method: 'local', requiresInitialQuota: true,
+    requiresInitialQuota: true,
     instructions: '请在本机登录 Muse Code 订阅账号（CLI 1.4.13 或更新版本），并运行 muse usage --json 确认能读到套餐额度。',
   },
   xai: {
-    method: 'local', requiresInitialQuota: true,
+    requiresInitialQuota: true,
     instructions: '在启动 MCP 的环境中配置具备账单读取权限的 XAI_MANAGEMENT_API_KEY，并确认 XAI_TEAM_ID。',
-  },
-  deepseek: {
-    method: 'external',
-    instructions: 'DeepSeek 可在钱包中用 API 密钥直接查询。通过 MCP 时，由客户端从已授权的来源读取实际余额，再用 report_quota 上报。',
-  },
-  openrouter: {
-    method: 'external',
-    instructions: 'OpenRouter 可在钱包中用 API 密钥直接查询。通过 MCP 时，由客户端从已授权的来源读取真实额度，再用 report_quota 上报。',
-  },
-  other: {
-    method: 'external',
-    instructions: '自定义卡片由客户端从已授权的额度来源读取真实余量，再调用 report_quota 上报。',
   },
 }
 
+function quotaSourceGuide(provider: ProviderId): QuotaSourceGuide {
+  return isCustomQuotaProvider(provider) ? { instructions: customQuotaInstructions(provider) } : quotaSources[provider]
+}
+
 const pairingInstructions = [
-  'When the user asks to connect or pair TokenWallet, including “帮我连接TokenWallet” or “连接词元钱包”, call connect_tokenwallet immediately using the configured provider. Ask for the provider only if it cannot be resolved.',
+  'When the user asks to connect or pair TokenWallet by name, including “帮我连接 TokenWallet”, “帮我连接TokenWallet”, or “连接词元钱包”, call connect_tokenwallet immediately using the configured provider. For a request that only says “帮我连接”, clarify which product the user wants to connect. Ask for the provider only if it cannot be resolved.',
   'After a successful call, show all three in the same reply: a visible scannable QR image, the clickable HTTPS pairing page, and the 8-character pairing code. Display the returned PNG or use the provided Markdown image URL. If the client cannot render images, keep the pairing page link and code visible and tell the user that the page shows the QR code directly below the code.',
   'Ask the user to scan the QR code or enter the returned code in TokenWallet and save the card. Use only the actual pairing details returned by the tool.',
-  'If pairing or syncing fails because readings are missing, or the user asks how their client can report quotas, call check_quota_source for this provider and give its concrete setup steps. A desktop or IDE chat may use a separate local CLI for quota collection. For Antigravity, the quota comes from the official agy CLI status line on the same computer. A chat that cannot read quotas directly can still call TokenWallet tools.',
-  'For an existing binding with a local collector, use sync_local_quotas. Use report_quota for externally collected readings only when their values come from an actual authorized source. Never invent quota values or reuse readings from another provider.',
+  'For Antigravity, connect_tokenwallet first tries to prepare the official agy CLI and its status line on the same computer. If it reports a step still in progress or a step the user needs to do, relay that specific message. Retry when the setup is ready or the user confirms the requested step.',
+  'If other providers cannot supply readings, or the user asks how their client can report quotas, call check_quota_source and use the steps for that provider. A desktop or IDE chat may use a separate local CLI for quota collection.',
+  'For a custom provider, or when asked to set up automatic quota reporting to TokenWallet, call check_quota_source. For custom readings it gives the exact local quota.json path and format. Use report_quota for an immediate report or arrange for updated readings from the authorized provider to be written to that path for periodic reporting.',
+  'For an existing binding with a local collector, use sync_local_quotas. Never invent quota values or reuse readings from another provider.',
 ].join(' ')
-
-const meterSchema = z.object({
-  meterKey: z.string().min(1).describe('Unique meter key, e.g. "5h", "7d", "balance:USD"'),
-  product: z.string().optional().describe('Product identifier, e.g. "chatgpt", "codex", "claude-code"'),
-  label: z.string().min(1).describe('Human-readable label, e.g. "5 小时", "每周额度", "可用余额"'),
-  kind: z.enum(['percent', 'count', 'balance']).describe('"percent" for 0-100% quotas, "balance" for currency/credits'),
-  window: z.enum(['5h', 'day', 'week', 'month', 'rolling']).optional(),
-  modelGroup: z.string().optional(),
-  remaining: z.number().describe('Remaining amount or percentage (0-100)'),
-  total: z.number().optional().describe('Total quota if applicable (e.g. 100 for percent)'),
-  unit: z.string().optional().describe('Unit such as "%", "USD", "CNY", "credits"'),
-  resetsAt: z.number().optional().describe('Reset timestamp in epoch milliseconds'),
-})
 
 const activePollTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
-async function tryPollPendingSession(session: PendingSession, provider: ProviderId): Promise<BoundConnection | null> {
+async function tryPollPendingSession(session: PendingSession, provider: ProviderId, onBound?: () => void): Promise<BoundConnection | null> {
   const baseUrl = getApiBaseUrl(provider)
   try {
     const res = await apiPollMcpSession(baseUrl, session.sessionId, session.pollToken)
@@ -116,6 +99,7 @@ async function tryPollPendingSession(session: PendingSession, provider: Provider
       upsertBoundConnection(bound, provider)
       removePendingSession(session.sessionId, provider)
       stopBackgroundPoll(session.sessionId)
+      onBound?.()
       return bound
     }
     if (res.status === 'expired') {
@@ -136,7 +120,7 @@ function stopBackgroundPoll(sessionId: string) {
   }
 }
 
-function startBackgroundPoll(session: PendingSession, provider: ProviderId) {
+function startBackgroundPoll(session: PendingSession, provider: ProviderId, onBound?: () => void) {
   stopBackgroundPoll(session.sessionId)
   const schedule = (attempt: number) => {
     const delay = attempt < 3 ? 3_000 : attempt < 6 ? 6_000 : 15_000
@@ -146,7 +130,7 @@ function startBackgroundPoll(session: PendingSession, provider: ProviderId) {
         stopBackgroundPoll(session.sessionId)
         return
       }
-      await tryPollPendingSession(session, provider)
+      await tryPollPendingSession(session, provider, onBound)
       if (activePollTimers.get(session.sessionId) === timer) schedule(attempt + 1)
     }, Math.min(delay, Math.max(0, session.expiresAt - Date.now())))
     timer.unref()
@@ -155,19 +139,24 @@ function startBackgroundPoll(session: PendingSession, provider: ProviderId) {
   schedule(0)
 }
 
-async function syncAllPendingSessions(provider: ProviderId): Promise<BoundConnection[]> {
+async function syncAllPendingSessions(provider: ProviderId, onBound?: () => void): Promise<BoundConnection[]> {
   const cfg = loadConfig(provider)
   const newlyBound: BoundConnection[] = []
   for (const session of cfg.pendingSessions) {
-    const bound = await tryPollPendingSession(session, provider)
+    const bound = await tryPollPendingSession(session, provider, onBound)
     if (bound) newlyBound.push(bound)
   }
   return newlyBound
 }
 
-export function createTokenWalletMcpServer(onProviderReady?: (provider: ProviderId) => void): McpServer {
+export function createTokenWalletMcpServer(
+  onProviderReady?: (provider: ProviderId) => (() => void) | void,
+  prepareAntigravity?: () => Promise<string | undefined>,
+  refreshAntigravity?: () => Promise<QuotaSnapshot | null>,
+): McpServer {
   const configured = explicitProvider()
   let selected: ProviderId | undefined
+  let onBound: (() => void) | undefined
   const server = new McpServer({
     name: 'tokenwallet-mcp',
     version: packageVersion,
@@ -184,7 +173,10 @@ export function createTokenWalletMcpServer(onProviderReady?: (provider: Provider
     const provider = resolveProvider(requested)
     if (!selected) {
       selected = provider
-      onProviderReady?.(provider)
+      onBound = onProviderReady?.(provider) || undefined
+      if (onProviderReady) {
+        for (const session of loadConfig(provider).pendingSessions) startBackgroundPoll(session, provider, onBound)
+      }
     }
     return provider
   }
@@ -232,9 +224,9 @@ export function createTokenWalletMcpServer(onProviderReady?: (provider: Provider
     annotations: { readOnlyHint: true },
   }, async ({ provider: requested }) => {
     const provider = resolveProvider(requested)
-    const guide = quotaSources[provider]
-    const snapshot = guide.method === 'local' ? await collectQuotaForBrand(provider).catch(() => null) : null
-    const status = guide.method === 'external' ? 'external' : snapshot?.meters.length ? 'ready' : 'setup_required'
+    const guide = quotaSourceGuide(provider)
+    const snapshot = await collectQuotaForBrand(provider).catch(() => null)
+    const status = snapshot?.meters.length ? 'ready' : isCustomQuotaProvider(provider) ? 'external' : 'setup_required'
     const message = status === 'ready'
       ? '已读取额度。可调用 connect_tokenwallet 配对，或用 sync_local_quotas 更新已绑定卡片。'
       : status === 'external' ? '此供应商使用外部额度来源。' : '目前未读取到本机额度。'
@@ -270,8 +262,13 @@ export function createTokenWalletMcpServer(onProviderReady?: (provider: Provider
       const provider = getProvider(args.provider)
       const updateCheck = checkForUpdates()
       const baseUrl = getApiBaseUrl(provider)
-      const { requiresInitialQuota, instructions } = quotaSources[provider]
-      const localQuota = requiresInitialQuota || !args.meters?.length ? await collectQuotaForBrand(provider) : null
+      const { requiresInitialQuota, instructions } = quotaSourceGuide(provider)
+      let localQuota = requiresInitialQuota || !args.meters?.length ? await collectQuotaForBrand(provider) : null
+      if (provider === 'antigravity' && !localQuota?.meters.length && prepareAntigravity) {
+        const action = await prepareAntigravity()
+        if (action) return { isError: true, content: [{ type: 'text', text: action }] }
+        localQuota = await collectQuotaForBrand(provider)
+      }
       if (requiresInitialQuota && !localQuota?.meters.length) {
         return { isError: true, content: [{ type: 'text', text: `目前未读取到本机额度。\n${instructions}` }] }
       }
@@ -298,7 +295,7 @@ export function createTokenWalletMcpServer(onProviderReady?: (provider: Provider
         createdAt: Date.now(),
       }
       savePendingSession(pending, provider)
-      startBackgroundPoll(pending, provider)
+      startBackgroundPoll(pending, provider, onBound)
 
       const qrDataUrl = await QRCode.toDataURL(created.qrPayload, {
         width: 320,
@@ -319,7 +316,7 @@ export function createTokenWalletMcpServer(onProviderReady?: (provider: Provider
         `[打开 TokenWallet 配对页面](${created.webLink})`,
         `配对码：${created.code}`,
         '',
-        provider === 'other' || (!localQuota && !args.meters?.length)
+        isCustomQuotaProvider(provider) || (!localQuota && !args.meters?.length)
           ? instructions
           : '',
         '配对页面在配对码下方也会显示二维码。扫码或输入配对码后，可调用 `check_connection_status` 确认连接。',
@@ -367,7 +364,7 @@ export function createTokenWalletMcpServer(onProviderReady?: (provider: Provider
         : cfg.pendingSessions
       const newlyBound: BoundConnection[] = []
       for (const s of targets) {
-        const bound = await tryPollPendingSession(s, provider)
+        const bound = await tryPollPendingSession(s, provider, onBound)
         if (bound) newlyBound.push(bound)
       }
 
@@ -411,7 +408,7 @@ export function createTokenWalletMcpServer(onProviderReady?: (provider: Provider
     },
     async (args) => {
       const provider = getProvider(args.provider)
-      await syncAllPendingSessions(provider)
+      await syncAllPendingSessions(provider, onBound)
       const cfg = loadConfig(provider)
       const matches = cfg.connections.filter((c) => (!args.cardId || args.cardId === c.cardId) && provider === c.brand)
       const conn = matches.length === 1 ? matches[0] : undefined
@@ -457,7 +454,7 @@ export function createTokenWalletMcpServer(onProviderReady?: (provider: Provider
     {
       title: 'Sync Real Local AI Client Quotas',
       description:
-        'Collect remaining quotas from locally installed AI clients (Codex CLI, Claude Code, Gemini CLI, Antigravity CLI, Muse Code, xAI) and push updates to bound TokenWallet cards.',
+        'Collect quotas from locally installed AI clients or configured custom quota sources and push them to bound TokenWallet cards.',
       inputSchema: {
         provider: providerInput,
         cardId: z.string().optional().describe('Optional specific bound cardId'),
@@ -465,19 +462,23 @@ export function createTokenWalletMcpServer(onProviderReady?: (provider: Provider
     },
     async ({ cardId, provider: requested }) => {
       const provider = getProvider(requested)
-      await syncAllPendingSessions(provider)
+      await syncAllPendingSessions(provider, onBound)
       const cfg = loadConfig(provider)
       const baseUrl = getApiBaseUrl(provider)
       const conn = cfg.connections.find(c => c.brand === provider && (!cardId || c.cardId === cardId))
       if (!conn) return { isError: true, content: [{ type: 'text', text: '当前实例没有匹配的绑定。' }] }
-      const snapshot = await collectQuotaForBrand(provider)
-      if (!snapshot) return { isError: true, content: [{ type: 'text', text: quotaSources[provider].instructions }] }
+      const refreshed = provider === 'antigravity' && refreshAntigravity ? await refreshAntigravity() : null
+      const snapshot = refreshed ?? await collectQuotaForBrand(provider)
+      if (!snapshot) return { isError: true, content: [{ type: 'text', text: quotaSourceGuide(provider).instructions }] }
       await apiSubmitReport(baseUrl, conn.writeToken, {
         plan: snapshot.plan, accountHint: snapshot.accountHint,
         observedAt: snapshot.observedAt, meters: snapshot.meters,
       })
       markConnectionReported(conn.cardId, Date.now(), provider)
-      return { content: [{ type: 'text', text: '额度已同步至钱包。' }] }
+      const message = provider === 'antigravity' && refreshAntigravity && !refreshed
+        ? '已上报本机最后一次读取的额度。请确认官方 Antigravity CLI 仍处于登录状态，再试一次。'
+        : '额度已同步至钱包。'
+      return { content: [{ type: 'text', text: message }] }
     },
   )
 
@@ -490,7 +491,7 @@ export function createTokenWalletMcpServer(onProviderReady?: (provider: Provider
     },
     async ({ provider: requested }) => {
       const provider = getProvider(requested)
-      await syncAllPendingSessions(provider)
+      await syncAllPendingSessions(provider, onBound)
       const cfg = loadConfig(provider)
       if (cfg.connections.length === 0) {
         return {

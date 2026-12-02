@@ -1,7 +1,8 @@
 import type { MeterReportItem } from '../api.js'
+import type { ProviderId } from '../config.js'
 
 export interface QuotaSnapshot {
-  brand: 'openai' | 'claude' | 'gemini' | 'antigravity' | 'muse-code' | 'xai'
+  brand: ProviderId
   plan?: string
   accountHint?: string
   observedAt: number

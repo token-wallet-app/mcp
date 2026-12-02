@@ -37,6 +37,23 @@ export const CONFIG_DIR = process.env.TOKENWALLET_MCP_HOME || path.join(os.homed
 export const providerIds = ['openai', 'claude', 'gemini', 'antigravity', 'muse-code', 'xai', 'deepseek', 'openrouter', 'other'] as const
 export type ProviderId = typeof providerIds[number]
 
+function profileForProvider(provider: ProviderId): string | undefined {
+  if (provider !== 'other') return undefined
+  const index = process.argv.indexOf('--profile')
+  if (index < 0) return undefined
+  const profile = process.argv[index + 1]
+  if (!profile || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(profile)) {
+    throw new Error('--profile 须使用小写字母、数字、连字符或下划线。')
+  }
+  return profile
+}
+
+export function providerConfigDir(provider: ProviderId) {
+  const dir = path.resolve(CONFIG_DIR, provider)
+  const profile = profileForProvider(provider)
+  return profile ? path.join(dir, 'profiles', profile) : dir
+}
+
 export function explicitProvider(): ProviderId | undefined {
   const index = process.argv.indexOf('--provider')
   const value = index < 0 ? process.env.TOKENWALLET_PROVIDER : process.argv[index + 1]
@@ -68,8 +85,8 @@ export function getApiBaseUrl(provider = explicitProvider()): string {
 }
 
 export function loadConfig(provider = configuredProvider()): McpConfig {
-  const scoped = path.join(CONFIG_DIR, provider, 'config.json')
-  const file = fs.existsSync(scoped) ? scoped : path.join(CONFIG_DIR, 'config.json')
+  const scoped = path.join(providerConfigDir(provider), 'config.json')
+  const file = profileForProvider(provider) || fs.existsSync(scoped) ? scoped : path.join(CONFIG_DIR, 'config.json')
   try {
     if (fs.existsSync(file)) {
       const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<McpConfig>
@@ -90,7 +107,7 @@ export function loadConfig(provider = configuredProvider()): McpConfig {
 }
 
 export function saveConfig(config: McpConfig, provider = configuredProvider()): void {
-  const directory = path.join(CONFIG_DIR, provider)
+  const directory = providerConfigDir(provider)
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
   fs.writeFileSync(path.join(directory, 'config.json'), JSON.stringify(config, null, 2), { encoding: 'utf8', mode: 0o600 })
 }

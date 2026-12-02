@@ -51,7 +51,7 @@ Add to your user or workspace `.vscode/mcp.json`:
 
 ### Antigravity CLI quota
 
-Install the current TokenWallet MCP package with `npm install -g tokenwallet-mcp@latest`. Add this entry under `mcpServers` in Antigravity's `~/.gemini/config/mcp_config.json`. The CLI and IDE can both use this configuration.
+Add this entry under `mcpServers` in Antigravity's `~/.gemini/config/mcp_config.json`. The CLI and IDE can both use this configuration.
 
 ```json
 {
@@ -62,7 +62,11 @@ Install the current TokenWallet MCP package with `npm install -g tokenwallet-mcp
 }
 ```
 
-Reload the MCP server. On the same computer, merge this block into `~/.gemini/antigravity-cli/settings.json` or use `/statusline` in the official `agy` CLI:
+Reload the MCP server, then say **“Connect to TokenWallet”** in Antigravity. The MCP reads the official CLI's quota report. On Windows it can install and open `agy` if setup is needed. On other systems it provides the next install or launch step. If `agy` prompts for sign-in, use the same Google account as the IDE and ask to connect again. Scan the returned code in **Add Card → Antigravity** and save the card. [Official CLI setup](https://antigravity.google/docs/getting-started) · [Antigravity MCP configuration](https://antigravity.google/docs/mcp#antigravity-cli)
+
+While the local MCP is running, it checks `agy --print /usage --output-format json` after pairing and roughly once a minute. The CLI handles this request without a model turn. [Antigravity CLI headless mode](https://antigravity.google/docs/cli/headless/)
+
+If the tool asks you to configure the status line manually, run `npm install -g tokenwallet-mcp@latest`. Set `tokenwallet-statusline antigravity` with `/statusline` in `agy`, or merge this block into `~/.gemini/antigravity-cli/settings.json`.
 
 ```json
 {
@@ -74,7 +78,7 @@ Reload the MCP server. On the same computer, merge this block into `~/.gemini/an
 }
 ```
 
-Sign in to `agy` with the same Google account, open `/usage`, then say **“Connect to TokenWallet”** in the Antigravity CLI or IDE chat. Scan the returned code in **Add Card → Antigravity** and save the card. If pairing cannot find a reading, the Agent can call `check_quota_source` for setup steps. The status line keeps quota readings, their timestamps, and the optional plan name. [Antigravity CLI status line](https://antigravity.google/docs/cli/statusline/) · [Antigravity MCP configuration](https://antigravity.google/docs/mcp#antigravity-cli)
+If a reading is still missing, open `/usage` in `agy` and ask to connect again. [Antigravity CLI status line](https://antigravity.google/docs/cli/statusline/)
 
 ## Quick Start
 
@@ -82,6 +86,14 @@ Sign in to `agy` with the same Google account, open `/usage`, then say **“Conn
    **"Connect to TokenWallet"**. The reply includes a scannable QR code, a clickable pairing page, and an 8-character pairing code. If your client cannot display images, open the pairing page to see the QR code beneath the code. Clients with MCP prompt support can also use `connect_tokenwallet`.
 2. Open the **TokenWallet** app on your phone, tap **+** → select the platform → **Scan QR Code** (or enter the 8-character pairing code manually).
 3. After pairing, view your quota in TokenWallet.
+
+### Automatic reporting for a custom provider
+
+Run a local MCP instance with `--provider other`. Use `--profile <name>` for each additional custom provider so the cards and their data sources stay independent. After pairing, ask the agent to set up automatic quota reporting to TokenWallet. The `check_quota_source` tool gives the exact local `quota.json` path for that instance.
+
+Have your provider's authorized API client or CLI write a JSON snapshot with `observedAt` in Unix milliseconds and a `meters` array. Each meter needs `meterKey`, `label`, `kind`, and `remaining`. For recurring queries, you can place `quota-source.json` next to `quota.json` and specify an absolute `command` and an `args` array. Configure a read-only collector that prints the same JSON to stdout.
+
+The MCP checks the configured source approximately once a minute while it is running and reports new readings. For a one-time reading, use `report_quota`.
 
 ### Updates
 
@@ -145,9 +157,17 @@ claude mcp add tokenwallet -- npx -y --prefer-online tokenwallet-mcp@latest --pr
 2. 打开手机上的 **词元钱包（TokenWallet）** App，点击右上角 **+** → 选择对应平台 → **扫描二维码**（若无法扫码可手动输入 8 位配对码）。
 3. 配对完成后，在词元钱包中查看额度。
 
+### 自定义供应商自动上报
+
+本机启动 MCP 时使用 `--provider other`。如果要连接多个自定义供应商，可分别指定 `--profile <名称>`，让各自的卡片和额度来源独立。配对后，对 Agent 说 **「帮我配置 TokenWallet 的额度自动上报」**。`check_quota_source` 会给出该实例的本机 `quota.json` 路径和示例。
+
+用获得授权的 API 或 CLI 读取实际额度，由采集程序将结果写入 `quota.json`。快照包含 Unix 毫秒时间 `observedAt` 和 `meters` 数组，每项额度包含 `meterKey`、`label`、`kind` 和 `remaining`。如果需要 MCP 定时主动采集，可在同目录的 `quota-source.json` 中配置只读采集程序的绝对路径 `command` 和参数数组 `args`，程序将同样格式的 JSON 输出到标准输出。
+
+本机 MCP 运行期间约每分钟读取一次并上报新数据。单次读到额度后也可以调用 `report_quota` 立即上报。
+
 ### Antigravity CLI 额度
 
-运行 `npm install -g tokenwallet-mcp@latest` 安装当前版本。把上面的 [MCP 配置示例](#antigravity-cli-quota) 加到 Antigravity 配置的 `mcpServers` 下，供应商指定为 `--provider antigravity`。重载 MCP 后，在同一台电脑用相同账号登录官方 `agy`，用 `/statusline` 将命令设为 `tokenwallet-statusline antigravity`，再打开 `/usage`。最后在 Antigravity IDE 或 CLI 对话里说 **「帮我连接 TokenWallet」**，在词元钱包选择 **Antigravity** 扫码并保存。
+把上面的 [MCP 配置示例](#antigravity-cli-quota) 加到 Antigravity 配置的 `mcpServers` 下，重载 MCP 后，在 Antigravity 对话里说 **「帮我连接 TokenWallet」**。MCP 会通过官方 `agy` 查询额度。需要初始化时，Windows 上的 MCP 会尝试安装并打开 `agy`，其他系统可按 MCP 提示完成当前需要的安装或启动步骤。CLI 提示登录时，用 IDE 中的同一 Google 账号登录，再说一次「帮我连接 TokenWallet」。拿到配对码后，在词元钱包选择 **Antigravity** 扫码并保存。本机 MCP 运行时会在配对完成后立即查询，并在后台约每分钟自动查询和上报。
 
 ### 更新 MCP
 

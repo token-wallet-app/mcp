@@ -14,7 +14,7 @@ interface StatusData {
   rate_limits?: Record<string, { used_percentage?: number; resets_at?: number }>
 }
 
-export function captureStatusQuota(brand: StatusBrand, data: StatusData): QuotaSnapshot | null {
+export function captureStatusQuota(brand: StatusBrand, data: StatusData, source = brand + '-statusline'): QuotaSnapshot | null {
   const observedAt = Date.now()
   const meters: MeterReportItem[] = []
   if ((brand === 'gemini' && !data.product) || (brand !== 'claude' && data.product === brand)) {
@@ -48,7 +48,7 @@ export function captureStatusQuota(brand: StatusBrand, data: StatusData): QuotaS
   }
   if (!meters.length) return null
   const plan = brand === 'antigravity' && typeof data.plan_tier === 'string' ? data.plan_tier.trim() : undefined
-  const snapshot = { brand, source: brand + '-statusline', meters, observedAt, ...(plan ? { plan } : {}) }
+  const snapshot = { brand, source, meters, observedAt, ...(plan ? { plan } : {}) }
   fs.mkdirSync(CONFIG_DIR, { recursive: true })
   const file = path.join(CONFIG_DIR, brand + '-quota.json')
   const tmp = file + '.' + process.pid

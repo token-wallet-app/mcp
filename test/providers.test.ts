@@ -530,3 +530,17 @@ test('Antigravity reads separate quota windows from the headless usage command',
     ['gemini-weekly', 76.36, reset.getTime()], ['gemini-5h', 94.01, undefined], ['3p-weekly', 0, undefined],
   ])
 })
+
+test('Antigravity quota probes cannot start a nested query', async () => {
+  const { antigravityWorkspace, refreshAntigravityQuota } = await import('../src/collectors/antigravity.js')
+  const marker = 'TOKENWALLET_ANTIGRAVITY_QUOTA_PROBE'
+  const previous = process.env[marker]
+  process.env[marker] = '1'
+  try {
+    assert.equal(await refreshAntigravityQuota(process.execPath), null)
+    assert.equal(fs.existsSync(antigravityWorkspace), false)
+  } finally {
+    if (previous === undefined) delete process.env[marker]
+    else process.env[marker] = previous
+  }
+})

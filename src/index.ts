@@ -6,7 +6,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 
 import { createAntigravitySetup } from './antigravity-setup.js'
 import { apiSubmitReport } from './api.js'
-import { refreshAntigravityQuota } from './collectors/antigravity.js'
+import { isAntigravityQuotaProbe, refreshAntigravityQuota } from './collectors/antigravity.js'
 import { collectQuotaForBrand } from './collectors/index.js'
 import { explicitProvider, getApiBaseUrl, loadConfig, markConnectionReported, type ProviderId } from './config.js'
 import { createTokenWalletMcpServer } from './server.js'
@@ -23,6 +23,7 @@ function parseArgs() {
 }
 
 function startLocalAutoReporter(provider: ProviderId) {
+  if (provider === 'antigravity' && isAntigravityQuotaProbe()) return
   const lastFingerprintByCard = new Map<string, string>()
   const tick = async () => {
     try {

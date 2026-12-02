@@ -1,12 +1,13 @@
 {
   "name": "tokenwallet-mcp",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "TokenWallet MCP Server for QR pairing and automatic real-time AI token quota syncing",
   "license": "MIT",
   "type": "module",
   "main": "dist/index.js",
   "bin": {
-    "tokenwallet-mcp": "dist/index.js"
+    "tokenwallet-mcp": "dist/index.js",
+    "tokenwallet-statusline": "dist/statusline.js"
   },
   "files": [
     "dist",

@@ -34,7 +34,7 @@ export interface McpConfig {
 const DEFAULT_API_URL =
   process.env.TOKENWALLET_API_URL || 'https://api.token-wallet.app/v1'
 export const CONFIG_DIR = process.env.TOKENWALLET_MCP_HOME || path.join(os.homedir(), '.tokenwallet-mcp')
-export const providerIds = ['openai', 'claude', 'gemini', 'muse-code', 'xai', 'deepseek', 'openrouter', 'other'] as const
+export const providerIds = ['openai', 'claude', 'gemini', 'antigravity', 'muse-code', 'xai', 'deepseek', 'openrouter', 'other'] as const
 export type ProviderId = typeof providerIds[number]
 
 export function explicitProvider(): ProviderId | undefined {
@@ -56,6 +56,7 @@ export function providerForClient(clientName: string | undefined): ProviderId | 
   const parts = clientName?.toLowerCase().split(/[^a-z0-9]+/) ?? []
   if (parts.includes('codex')) return 'openai'
   if (parts.includes('claude')) return 'claude'
+  if (parts.includes('antigravity')) return 'antigravity'
   if (parts.includes('gemini')) return 'gemini'
   if (parts.includes('muse') && parts.includes('code')) return 'muse-code'
   return undefined

@@ -28,6 +28,7 @@ import { checkForUpdates, describeUpdate, packageVersion, updatePrompt } from '.
 const sourceHelp: Record<string, string> = {
   claude: '登录本机 Claude Code，或设置 Claude statusLine 采集器并完成一个回合。',
   gemini: '先在本机终端登录 Gemini CLI（生成 ~/.gemini/oauth_creds.json），或配置 Gemini CLI statusLine 采集器。',
+  antigravity: '请在 Antigravity CLI 中登录并配置 statusLine 命令 tokenwallet-statusline antigravity，然后打开 /usage 获取额度。',
   'muse-code': '请在本机登录 Muse Code 订阅账号（CLI 1.4.13 或更新版本），并运行 muse usage --json 确认能读到套餐额度。',
   xai: '检查 XAI_MANAGEMENT_API_KEY 的账单权限和 XAI_TEAM_ID。',
   other: '自定义卡片由客户端从额度来源读取余量，再调用 report_quota 上报。可在客户端配置定时任务或用量事件来触发。',
@@ -196,7 +197,7 @@ export function createTokenWalletMcpServer(onProviderReady?: (provider: Provider
       const provider = getProvider(args.provider)
       const updateCheck = checkForUpdates()
       const baseUrl = getApiBaseUrl(provider)
-      const requiresCollector = provider === 'claude' || provider === 'gemini' || provider === 'muse-code' || provider === 'xai'
+      const requiresCollector = ['claude', 'gemini', 'antigravity', 'muse-code', 'xai'].includes(provider)
       const localQuota = requiresCollector || !args.meters?.length ? await collectQuotaForBrand(provider) : null
       if (requiresCollector && !localQuota?.meters.length) {
         return { isError: true, content: [{ type: 'text', text: sourceHelp[provider] }] }
@@ -383,7 +384,7 @@ export function createTokenWalletMcpServer(onProviderReady?: (provider: Provider
     {
       title: 'Sync Real Local AI Client Quotas',
       description:
-        'Collect real-time remaining quotas from locally installed AI clients (Codex CLI, Claude Code, Gemini CLI, Muse Code, xAI) and push updates to bound TokenWallet cards.',
+        'Collect remaining quotas from locally installed AI clients (Codex CLI, Claude Code, Gemini CLI, Antigravity CLI, Muse Code, xAI) and push updates to bound TokenWallet cards.',
       inputSchema: {
         provider: providerInput,
         cardId: z.string().optional().describe('Optional specific bound cardId'),

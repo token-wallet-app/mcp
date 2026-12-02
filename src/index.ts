@@ -35,7 +35,7 @@ function startLocalAutoReporter(provider: ProviderId) {
           snap.plan, snap.accountHint,
           [...snap.meters].sort((a, b) => a.meterKey.localeCompare(b.meterKey)).map((m) => [
             m.meterKey, m.product, m.label, m.kind, m.window, m.modelGroup,
-            m.remaining, m.total, m.unit, m.resetsAt,
+            m.remaining, m.total, m.unit, m.resetsAt, m.observedAt ?? snap.observedAt,
           ]),
         ],
       )

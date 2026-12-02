@@ -1,8 +1,9 @@
-import { captureStatusQuota } from './collectors/status-quota.js'
+#!/usr/bin/env node
+import { captureStatusQuota, statusBrands } from './collectors/status-quota.js'
 
-const brand = process.argv[2]
-if (brand !== 'gemini' && brand !== 'claude') {
-  console.error('Usage: node statusline.js gemini|claude')
+const brand = statusBrands.find((supported) => supported === process.argv[2])
+if (!brand) {
+  console.error(`Usage: tokenwallet-statusline ${statusBrands.join('|')}`)
   process.exitCode = 1
 } else {
   process.stdin.setEncoding('utf8')

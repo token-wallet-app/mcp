@@ -4,10 +4,12 @@ import { CONFIG_DIR } from '../config.js'
 import { toEpochMs, type QuotaSnapshot } from './types.js'
 import type { MeterReportItem } from '../api.js'
 
-export type StatusBrand = 'gemini' | 'claude'
+export const statusBrands = ['gemini', 'claude', 'antigravity'] as const
+export type StatusBrand = typeof statusBrands[number]
 
 interface StatusData {
   product?: string
+  plan_tier?: string
   quota?: Record<string, { remaining_fraction?: number; remaining_amount?: number; reset_time?: string; disabled?: boolean }>
   rate_limits?: Record<string, { used_percentage?: number; resets_at?: number }>
 }
@@ -15,16 +17,17 @@ interface StatusData {
 export function captureStatusQuota(brand: StatusBrand, data: StatusData): QuotaSnapshot | null {
   const observedAt = Date.now()
   const meters: MeterReportItem[] = []
-  if (brand === 'gemini' && (!data.product || data.product === 'gemini')) {
+  if ((brand === 'gemini' && !data.product) || (brand !== 'claude' && data.product === brand)) {
     for (const [id, bucket] of Object.entries(data.quota ?? {})) {
       if (!bucket || bucket.disabled) continue
       const fraction = bucket.remaining_fraction
       const amount = bucket.remaining_amount
       const percent = typeof fraction === 'number' && fraction >= 0 && fraction <= 1
-      if (!percent && !(typeof amount === 'number' && Number.isFinite(amount) && amount >= 0)) continue
+      const remaining = percent ? Math.round(fraction * 1000) / 10 : amount
+      if (typeof remaining !== 'number' || !Number.isFinite(remaining) || remaining < 0) continue
       meters.push({
         meterKey: id, product: brand, label: id, kind: percent ? 'percent' : 'count',
-        remaining: percent ? Math.round(fraction * 1000) / 10 : amount!,
+        remaining,
         total: percent ? 100 : undefined, unit: percent ? '%' : undefined,
         resetsAt: toEpochMs(bucket.reset_time), observedAt,
       })
@@ -43,7 +46,8 @@ export function captureStatusQuota(brand: StatusBrand, data: StatusData): QuotaS
     }
   }
   if (!meters.length) return null
-  const snapshot = { brand, source: brand + '-statusline', meters, observedAt }
+  const plan = brand === 'antigravity' && typeof data.plan_tier === 'string' ? data.plan_tier.trim() : undefined
+  const snapshot = { brand, source: brand + '-statusline', meters, observedAt, ...(plan ? { plan } : {}) }
   fs.mkdirSync(CONFIG_DIR, { recursive: true })
   const file = path.join(CONFIG_DIR, brand + '-quota.json')
   const tmp = file + '.' + process.pid

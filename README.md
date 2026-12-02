@@ -49,6 +49,22 @@ Add to your user or workspace `.vscode/mcp.json`:
 }
 ```
 
+### Antigravity CLI quota
+
+Install the current TokenWallet MCP package with `npm install -g tokenwallet-mcp@latest`. In Antigravity CLI, add the standard MCP server entry with `--provider antigravity`. Then merge this block into `~/.gemini/antigravity-cli/settings.json` (or use `/statusline` to set the command):
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "tokenwallet-statusline antigravity",
+    "stack_with_default": true
+  }
+}
+```
+
+Sign in to Antigravity CLI, open `/usage`, then start pairing and select **Antigravity** in TokenWallet. The status line receives quota data from the signed-in CLI and keeps only quota readings, their timestamps, and the optional plan name. [Antigravity CLI status line](https://antigravity.google/docs/cli/statusline/) · [Antigravity MCP configuration](https://antigravity.google/docs/mcp#antigravity-cli)
+
 ## Quick Start
 
 1. After installation, start a conversation in your AI client and say:  
@@ -117,6 +133,10 @@ claude mcp add tokenwallet -- npx -y --prefer-online tokenwallet-mcp@latest --pr
    **「帮我连接 TokenWallet」**。回复会显示二维码、可点击的配对链接和 8 位配对码。客户端如果无法显示图片，打开配对链接即可在配对码下方看到二维码。支持 MCP 提示词的客户端也可以使用 `connect_tokenwallet`。
 2. 打开手机上的 **词元钱包（TokenWallet）** App，点击右上角 **+** → 选择对应平台 → **扫描二维码**（若无法扫码可手动输入 8 位配对码）。
 3. 配对完成后，在词元钱包中查看额度。
+
+### Antigravity CLI 额度
+
+运行 `npm install -g tokenwallet-mcp@latest` 安装当前版本。在 Antigravity CLI 中按上面的方式配置 MCP，供应商指定为 `--provider antigravity`。在 CLI 里用 `/statusline` 把状态栏命令设为 `tokenwallet-statusline antigravity`，或使用上面的 [状态栏配置示例](#antigravity-cli-quota)。登录后打开 `/usage`，再发起配对，在词元钱包选择 **Antigravity**。
 
 ### 更新 MCP
 

@@ -25,6 +25,8 @@ export async function collectQuotaForBrand(brand: string): Promise<QuotaSnapshot
       return readStatusQuota('claude') ?? collectClaudeQuota()
     case 'gemini':
       return readStatusQuota('gemini') ?? collectGeminiQuota()
+    case 'antigravity':
+      return readStatusQuota('antigravity')
     case 'muse-code':
       return collectMuseCodeQuota()
     case 'xai':

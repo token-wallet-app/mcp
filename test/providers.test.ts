@@ -87,7 +87,7 @@ test('Gemini MCP sees only its own binding and returns a receipt without meter v
   const { configuredProvider, upsertBoundConnection, loadConfig } = await import('../src/config.js')
   delete process.env.TOKENWALLET_PROVIDER
   assert.throws(configuredProvider)
-  for (const provider of ['grok', 'siliconflow', 'antigravity', 'cursor', 'qianwen']) {
+  for (const provider of ['grok', 'siliconflow', 'cursor', 'qianwen']) {
     process.env.TOKENWALLET_PROVIDER = provider
     assert.throws(configuredProvider)
   }
@@ -341,4 +341,75 @@ test('status lines preserve exhaustion, units and observation time without stori
   const claude = await collectQuotaForBrand('claude')
   assert.equal(claude?.meters[0].remaining, 75)
   assert.equal(claude?.meters[0].resetsAt, reset * 1000)
+})
+
+test('Antigravity MCP pairs and reports from the official status line quota payload', async t => {
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js')
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js')
+  const { upsertBoundConnection } = await import('../src/config.js')
+  const { createTokenWalletMcpServer } = await import('../src/server.js')
+  assert.equal(captureStatusQuota('antigravity', { product: 'gemini', quota: { pro: { remaining_fraction: 1 } } }), null)
+
+  const resetAt = Date.now() + 60_000
+  const input = {
+    product: 'antigravity', plan_tier: 'Pro', email: 'private@example.invalid',
+    quota: {
+      'gemini-weekly': { remaining_fraction: 0, reset_time: new Date(resetAt).toISOString() },
+      credits: { remaining_amount: 17 },
+      unavailable: { remaining_fraction: 1, disabled: true },
+    },
+  }
+  const snapshot = captureStatusQuota('antigravity', input)
+  assert.equal(snapshot?.plan, 'Pro')
+  assert.deepEqual(snapshot?.meters.map(meter => [meter.meterKey, meter.kind, meter.remaining, meter.resetsAt]), [
+    ['gemini-weekly', 'percent', 0, resetAt], ['credits', 'count', 17, undefined],
+  ])
+  assert.ok(!fs.readFileSync(path.join(dir, 'antigravity-quota.json'), 'utf8').includes('private@'))
+  upsertBoundConnection({
+    brand: 'antigravity', provider: 'Antigravity', cardId: 'agy-card', nodeId: 'agy-node',
+    writeToken: 'agy-token', connectedAt: 1,
+  }, 'antigravity')
+
+  let paired = false
+  let reported = false
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.startsWith('https://registry.npmjs.org/')) return Response.json({ version: '1.0.4' })
+    const body = JSON.parse(String(init.body))
+    assert.equal(body.plan, 'Pro')
+    assert.deepEqual(body.meters, JSON.parse(JSON.stringify(snapshot?.meters)))
+    assert.ok(!String(init.body).includes('private@'))
+    if (url.endsWith('/mcp/sessions')) {
+      paired = true
+      assert.equal(body.provider, 'antigravity')
+      return Response.json({
+        provider: 'antigravity', displayName: 'Antigravity', code: 'AGY12345',
+        sessionId: 'agy-session', pollToken: 'unused', expiresAt: Date.now() + 60_000,
+        deepLink: 'tokenwallet://edit?provider=antigravity&code=AGY12345',
+        webLink: 'https://example.invalid/connect?provider=antigravity&code=AGY12345',
+        qrPayload: 'https://example.invalid/connect?provider=antigravity&code=AGY12345',
+      })
+    }
+    assert.ok(url.endsWith('/reports'))
+    assert.equal(new Headers(init.headers).get('authorization'), 'Bearer agy-token')
+    assert.equal(body.observedAt, snapshot?.observedAt)
+    reported = true
+    return Response.json({ ok: true })
+  })
+
+  const server = createTokenWalletMcpServer()
+  const client = new Client({ name: 'antigravity-cli', version: '1' })
+  const [local, remote] = InMemoryTransport.createLinkedPair()
+  await server.connect(remote)
+  await client.connect(local)
+  try {
+    const sync = await client.callTool({ name: 'sync_local_quotas', arguments: {} })
+    assert.ok(!sync.isError, JSON.stringify(sync))
+    assert.equal(reported, true)
+    const pair = await client.callTool({ name: 'connect_tokenwallet', arguments: {} })
+    assert.equal(pair.structuredContent?.pairingCode, 'AGY12345')
+    assert.equal(paired, true)
+  } finally {
+    await client.close()
+    await server.close()
+  }
 })

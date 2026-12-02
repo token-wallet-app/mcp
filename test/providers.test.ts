@@ -121,6 +121,10 @@ test('Gemini MCP sees only its own binding and returns a receipt without meter v
   await server.connect(remote)
   await client.connect(local)
   try {
+    const source = await client.callTool({ name: 'check_quota_source', arguments: {} })
+    assert.equal(source.structuredContent?.provider, 'gemini')
+    assert.equal(source.structuredContent?.status, 'setup_required')
+    assert.match(String(source.structuredContent?.instructions), /Gemini CLI/)
     const beforeCollection = await client.callTool({ name: 'connect_tokenwallet', arguments: {
       meters: [{ meterKey: 'pro', label: 'Gemini Pro', kind: 'percent', remaining: 100 }],
     } })
@@ -355,6 +359,7 @@ test('Antigravity MCP pairs and reports from the official status line quota payl
     product: 'antigravity', plan_tier: 'Pro', email: 'private@example.invalid',
     quota: {
       'gemini-weekly': { remaining_fraction: 0, reset_time: new Date(resetAt).toISOString() },
+      'gemini-5h': { remaining_fraction: 0.7633 },
       credits: { remaining_amount: 17 },
       unavailable: { remaining_fraction: 1, disabled: true },
     },
@@ -362,7 +367,8 @@ test('Antigravity MCP pairs and reports from the official status line quota payl
   const snapshot = captureStatusQuota('antigravity', input)
   assert.equal(snapshot?.plan, 'Pro')
   assert.deepEqual(snapshot?.meters.map(meter => [meter.meterKey, meter.kind, meter.remaining, meter.resetsAt]), [
-    ['gemini-weekly', 'percent', 0, resetAt], ['credits', 'count', 17, undefined],
+    ['gemini-weekly', 'percent', 0, resetAt], ['gemini-5h', 'percent', 76.33, undefined],
+    ['credits', 'count', 17, undefined],
   ])
   assert.ok(!fs.readFileSync(path.join(dir, 'antigravity-quota.json'), 'utf8').includes('private@'))
   upsertBoundConnection({
@@ -402,6 +408,20 @@ test('Antigravity MCP pairs and reports from the official status line quota payl
   await server.connect(remote)
   await client.connect(local)
   try {
+    const pathToCache = path.join(dir, 'antigravity-quota.json')
+    const antigravityCache = fs.readFileSync(pathToCache)
+    fs.unlinkSync(pathToCache)
+    const missing = await client.callTool({ name: 'check_quota_source', arguments: {} })
+    assert.equal(missing.structuredContent?.status, 'setup_required')
+    assert.match(String(missing.structuredContent?.instructions), /tokenwallet-statusline antigravity/)
+    assert.match(String(missing.structuredContent?.instructions), /\/usage/)
+    assert.equal(paired, false)
+    fs.writeFileSync(pathToCache, antigravityCache)
+    const source = await client.callTool({ name: 'check_quota_source', arguments: {} })
+    assert.equal(source.structuredContent?.provider, 'antigravity')
+    assert.equal(source.structuredContent?.status, 'ready')
+    assert.equal(source.structuredContent?.source, 'antigravity-statusline')
+    assert.doesNotMatch(JSON.stringify(source), /76\.33|private@example/)
     const sync = await client.callTool({ name: 'sync_local_quotas', arguments: {} })
     assert.ok(!sync.isError, JSON.stringify(sync))
     assert.equal(reported, true)

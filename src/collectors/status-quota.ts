@@ -18,12 +18,13 @@ export function captureStatusQuota(brand: StatusBrand, data: StatusData): QuotaS
   const observedAt = Date.now()
   const meters: MeterReportItem[] = []
   if ((brand === 'gemini' && !data.product) || (brand !== 'claude' && data.product === brand)) {
+    const decimalScale = brand === 'antigravity' ? 100 : 10
     for (const [id, bucket] of Object.entries(data.quota ?? {})) {
       if (!bucket || bucket.disabled) continue
       const fraction = bucket.remaining_fraction
       const amount = bucket.remaining_amount
       const percent = typeof fraction === 'number' && fraction >= 0 && fraction <= 1
-      const remaining = percent ? Math.round(fraction * 1000) / 10 : amount
+      const remaining = percent ? Math.round(fraction * 100 * decimalScale) / decimalScale : amount
       if (typeof remaining !== 'number' || !Number.isFinite(remaining) || remaining < 0) continue
       meters.push({
         meterKey: id, product: brand, label: id, kind: percent ? 'percent' : 'count',

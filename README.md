@@ -51,7 +51,18 @@ Add to your user or workspace `.vscode/mcp.json`:
 
 ### Antigravity CLI quota
 
-Install the current TokenWallet MCP package with `npm install -g tokenwallet-mcp@latest`. In Antigravity CLI, add the standard MCP server entry with `--provider antigravity`. Then merge this block into `~/.gemini/antigravity-cli/settings.json` (or use `/statusline` to set the command):
+Install the current TokenWallet MCP package with `npm install -g tokenwallet-mcp@latest`. Add this entry under `mcpServers` in Antigravity's `~/.gemini/config/mcp_config.json`. The CLI and IDE can both use this configuration.
+
+```json
+{
+  "tokenwallet-antigravity": {
+    "command": "npx",
+    "args": ["-y", "--prefer-online", "tokenwallet-mcp@latest", "--provider", "antigravity"]
+  }
+}
+```
+
+Reload the MCP server. On the same computer, merge this block into `~/.gemini/antigravity-cli/settings.json` or use `/statusline` in the official `agy` CLI:
 
 ```json
 {
@@ -63,7 +74,7 @@ Install the current TokenWallet MCP package with `npm install -g tokenwallet-mcp
 }
 ```
 
-Sign in to Antigravity CLI, open `/usage`, then start pairing and select **Antigravity** in TokenWallet. The status line receives quota data from the signed-in CLI and keeps only quota readings, their timestamps, and the optional plan name. [Antigravity CLI status line](https://antigravity.google/docs/cli/statusline/) · [Antigravity MCP configuration](https://antigravity.google/docs/mcp#antigravity-cli)
+Sign in to `agy` with the same Google account, open `/usage`, then say **“Connect to TokenWallet”** in the Antigravity CLI or IDE chat. Scan the returned code in **Add Card → Antigravity** and save the card. If pairing cannot find a reading, the Agent can call `check_quota_source` for setup steps. The status line keeps quota readings, their timestamps, and the optional plan name. [Antigravity CLI status line](https://antigravity.google/docs/cli/statusline/) · [Antigravity MCP configuration](https://antigravity.google/docs/mcp#antigravity-cli)
 
 ## Quick Start
 
@@ -136,7 +147,7 @@ claude mcp add tokenwallet -- npx -y --prefer-online tokenwallet-mcp@latest --pr
 
 ### Antigravity CLI 额度
 
-运行 `npm install -g tokenwallet-mcp@latest` 安装当前版本。在 Antigravity CLI 中按上面的方式配置 MCP，供应商指定为 `--provider antigravity`。在 CLI 里用 `/statusline` 把状态栏命令设为 `tokenwallet-statusline antigravity`，或使用上面的 [状态栏配置示例](#antigravity-cli-quota)。登录后打开 `/usage`，再发起配对，在词元钱包选择 **Antigravity**。
+运行 `npm install -g tokenwallet-mcp@latest` 安装当前版本。把上面的 [MCP 配置示例](#antigravity-cli-quota) 加到 Antigravity 配置的 `mcpServers` 下，供应商指定为 `--provider antigravity`。重载 MCP 后，在同一台电脑用相同账号登录官方 `agy`，用 `/statusline` 将命令设为 `tokenwallet-statusline antigravity`，再打开 `/usage`。最后在 Antigravity IDE 或 CLI 对话里说 **「帮我连接 TokenWallet」**，在词元钱包选择 **Antigravity** 扫码并保存。
 
 ### 更新 MCP
 

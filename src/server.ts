@@ -25,19 +25,63 @@ import {
 } from './config.js'
 import { checkForUpdates, describeUpdate, packageVersion, updatePrompt } from './update.js'
 
-const sourceHelp: Record<string, string> = {
-  claude: '登录本机 Claude Code，或设置 Claude statusLine 采集器并完成一个回合。',
-  gemini: '先在本机终端登录 Gemini CLI（生成 ~/.gemini/oauth_creds.json），或配置 Gemini CLI statusLine 采集器。',
-  antigravity: '请在 Antigravity CLI 中登录并配置 statusLine 命令 tokenwallet-statusline antigravity，然后打开 /usage 获取额度。',
-  'muse-code': '请在本机登录 Muse Code 订阅账号（CLI 1.4.13 或更新版本），并运行 muse usage --json 确认能读到套餐额度。',
-  xai: '检查 XAI_MANAGEMENT_API_KEY 的账单权限和 XAI_TEAM_ID。',
-  other: '自定义卡片由客户端从额度来源读取余量，再调用 report_quota 上报。可在客户端配置定时任务或用量事件来触发。',
+type QuotaSourceGuide = {
+  method: 'local' | 'external'
+  instructions: string
+  requiresInitialQuota?: boolean
+}
+
+const quotaSources: Record<ProviderId, QuotaSourceGuide> = {
+  openai: {
+    method: 'local',
+    instructions: '在同一台电脑登录 Codex 并完成一次对话，MCP 会读取本机 Codex 会话记录里的额度。',
+  },
+  claude: {
+    method: 'local', requiresInitialQuota: true,
+    instructions: '登录本机 Claude Code，或设置 Claude statusLine 采集器并完成一个回合。',
+  },
+  gemini: {
+    method: 'local', requiresInitialQuota: true,
+    instructions: '在本机登录仍支持账户额度查询的 Gemini CLI，或配置 Gemini CLI statusLine。个人 Google AI 套餐如已迁移到 Antigravity，请使用独立的 antigravity 配对。',
+  },
+  antigravity: {
+    method: 'local', requiresInitialQuota: true,
+    instructions: [
+      'Antigravity IDE 或 App 对话框可以发起配对。额度由同一台电脑上的官方 Antigravity CLI（agy）提供。',
+      '1. 在 Antigravity 的 MCP 配置中用 --provider antigravity 启动 TokenWallet。',
+      '2. 用同一个 Google 账号登录 agy。在官方 CLI 的 /statusline 中设置 tokenwallet-statusline antigravity。该命令随 TokenWallet MCP 的 npm 包安装。',
+      '3. 在 agy 对话中运行 /usage 刷新额度，随后再次调用 connect_tokenwallet 或 sync_local_quotas。',
+      '状态栏配置说明：https://antigravity.google/docs/cli/statusline/',
+    ].join('\n'),
+  },
+  'muse-code': {
+    method: 'local', requiresInitialQuota: true,
+    instructions: '请在本机登录 Muse Code 订阅账号（CLI 1.4.13 或更新版本），并运行 muse usage --json 确认能读到套餐额度。',
+  },
+  xai: {
+    method: 'local', requiresInitialQuota: true,
+    instructions: '在启动 MCP 的环境中配置具备账单读取权限的 XAI_MANAGEMENT_API_KEY，并确认 XAI_TEAM_ID。',
+  },
+  deepseek: {
+    method: 'external',
+    instructions: 'DeepSeek 可在钱包中用 API 密钥直接查询。通过 MCP 时，由客户端从已授权的来源读取实际余额，再用 report_quota 上报。',
+  },
+  openrouter: {
+    method: 'external',
+    instructions: 'OpenRouter 可在钱包中用 API 密钥直接查询。通过 MCP 时，由客户端从已授权的来源读取真实额度，再用 report_quota 上报。',
+  },
+  other: {
+    method: 'external',
+    instructions: '自定义卡片由客户端从已授权的额度来源读取真实余量，再调用 report_quota 上报。',
+  },
 }
 
 const pairingInstructions = [
   'When the user asks to connect or pair TokenWallet, including “帮我连接TokenWallet” or “连接词元钱包”, call connect_tokenwallet immediately using the configured provider. Ask for the provider only if it cannot be resolved.',
   'After a successful call, show all three in the same reply: a visible scannable QR image, the clickable HTTPS pairing page, and the 8-character pairing code. Display the returned PNG or use the provided Markdown image URL. If the client cannot render images, keep the pairing page link and code visible and tell the user that the page shows the QR code directly below the code.',
-  'Ask the user to scan the QR code in TokenWallet or enter the code manually. Use only the actual values returned by the tool. If the tool returns an error, show its recovery steps.',
+  'Ask the user to scan the QR code or enter the returned code in TokenWallet and save the card. Use only the actual pairing details returned by the tool.',
+  'If pairing or syncing fails because readings are missing, or the user asks how their client can report quotas, call check_quota_source for this provider and give its concrete setup steps. A desktop or IDE chat may use a separate local CLI for quota collection. For Antigravity, the quota comes from the official agy CLI status line on the same computer. A chat that cannot read quotas directly can still call TokenWallet tools.',
+  'For an existing binding with a local collector, use sync_local_quotas. Use report_quota for externally collected readings only when their values come from an actual authorized source. Never invent quota values or reuse readings from another provider.',
 ].join(' ')
 
 const meterSchema = z.object({
@@ -130,10 +174,14 @@ export function createTokenWalletMcpServer(onProviderReady?: (provider: Provider
   }, { capabilities: { logging: {} }, instructions: pairingInstructions })
   const providerInput = (configured ? z.literal(configured) : z.enum(providerIds)).optional()
     .describe('Provider for this instance. Required only when the client cannot be identified automatically.')
-  const getProvider = (requested?: ProviderId) => {
+  const resolveProvider = (requested?: ProviderId) => {
     const provider = selected ?? configured ?? providerForClient(server.server.getClientVersion()?.name) ?? requested
     if (!provider) throw new Error('请在工具参数中指定 provider，或在 MCP 配置中指定 --provider。')
     if (requested && requested !== provider) throw new Error(`当前 MCP 已使用 ${provider}，请确认 provider。`)
+    return provider
+  }
+  const getProvider = (requested?: ProviderId) => {
+    const provider = resolveProvider(requested)
     if (!selected) {
       selected = provider
       onProviderReady?.(provider)
@@ -171,6 +219,31 @@ export function createTokenWalletMcpServer(onProviderReady?: (provider: Provider
     messages: [{ role: 'user', content: { type: 'text', text: pairingInstructions } }],
   }))
 
+  server.registerTool('check_quota_source', {
+    title: 'Check the TokenWallet quota source',
+    description: 'Check how this provider supplies quota readings and get exact setup steps when pairing or syncing cannot find them. Does not create a pairing or report quota.',
+    inputSchema: { provider: providerInput },
+    outputSchema: {
+      provider: z.enum(providerIds),
+      status: z.enum(['ready', 'setup_required', 'external']),
+      source: z.string().optional(),
+      instructions: z.string(),
+    },
+    annotations: { readOnlyHint: true },
+  }, async ({ provider: requested }) => {
+    const provider = resolveProvider(requested)
+    const guide = quotaSources[provider]
+    const snapshot = guide.method === 'local' ? await collectQuotaForBrand(provider).catch(() => null) : null
+    const status = guide.method === 'external' ? 'external' : snapshot?.meters.length ? 'ready' : 'setup_required'
+    const message = status === 'ready'
+      ? '已读取额度。可调用 connect_tokenwallet 配对，或用 sync_local_quotas 更新已绑定卡片。'
+      : status === 'external' ? '此供应商使用外部额度来源。' : '目前未读取到本机额度。'
+    return {
+      content: [{ type: 'text', text: `${message}\n${guide.instructions}` }],
+      structuredContent: { provider, status, source: snapshot?.source, instructions: guide.instructions },
+    }
+  })
+
   server.registerTool(
     'connect_tokenwallet',
     {
@@ -197,10 +270,10 @@ export function createTokenWalletMcpServer(onProviderReady?: (provider: Provider
       const provider = getProvider(args.provider)
       const updateCheck = checkForUpdates()
       const baseUrl = getApiBaseUrl(provider)
-      const requiresCollector = ['claude', 'gemini', 'antigravity', 'muse-code', 'xai'].includes(provider)
-      const localQuota = requiresCollector || !args.meters?.length ? await collectQuotaForBrand(provider) : null
-      if (requiresCollector && !localQuota?.meters.length) {
-        return { isError: true, content: [{ type: 'text', text: sourceHelp[provider] }] }
+      const { requiresInitialQuota, instructions } = quotaSources[provider]
+      const localQuota = requiresInitialQuota || !args.meters?.length ? await collectQuotaForBrand(provider) : null
+      if (requiresInitialQuota && !localQuota?.meters.length) {
+        return { isError: true, content: [{ type: 'text', text: `目前未读取到本机额度。\n${instructions}` }] }
       }
       const created = await apiCreateMcpSession(baseUrl, {
         provider,
@@ -247,7 +320,7 @@ export function createTokenWalletMcpServer(onProviderReady?: (provider: Provider
         `配对码：${created.code}`,
         '',
         provider === 'other' || (!localQuota && !args.meters?.length)
-          ? sourceHelp[provider] ?? '等待首次额度上报。'
+          ? instructions
           : '',
         '配对页面在配对码下方也会显示二维码。扫码或输入配对码后，可调用 `check_connection_status` 确认连接。',
         ...(update.updateAvailable ? ['', describeUpdate(update)] : []),
@@ -327,7 +400,7 @@ export function createTokenWalletMcpServer(onProviderReady?: (provider: Provider
     'report_quota',
     {
       title: 'Report Quota to TokenWallet',
-      description: 'Push real-time remaining token quota or balance meters to a bound TokenWallet card.',
+      description: 'Report quota or balance values already read from an authorized source. Use sync_local_quotas for providers with a local collector.',
       inputSchema: {
         cardId: z.string().optional().describe('Target cardId; may be omitted when exactly one card matches'),
         provider: providerInput,
@@ -398,7 +471,7 @@ export function createTokenWalletMcpServer(onProviderReady?: (provider: Provider
       const conn = cfg.connections.find(c => c.brand === provider && (!cardId || c.cardId === cardId))
       if (!conn) return { isError: true, content: [{ type: 'text', text: '当前实例没有匹配的绑定。' }] }
       const snapshot = await collectQuotaForBrand(provider)
-      if (!snapshot) return { isError: true, content: [{ type: 'text', text: sourceHelp[provider] ?? '请检查本机登录状态。' }] }
+      if (!snapshot) return { isError: true, content: [{ type: 'text', text: quotaSources[provider].instructions }] }
       await apiSubmitReport(baseUrl, conn.writeToken, {
         plan: snapshot.plan, accountHint: snapshot.accountHint,
         observedAt: snapshot.observedAt, meters: snapshot.meters,

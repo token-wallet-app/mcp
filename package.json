@@ -1,6 +1,6 @@
 {
   "name": "tokenwallet-mcp",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "TokenWallet MCP Server for QR pairing and automatic real-time AI token quota syncing",
   "license": "MIT",
   "type": "module",
